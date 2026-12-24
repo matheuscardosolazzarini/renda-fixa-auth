@@ -59,6 +59,16 @@ Evidência em [VALIDACAO-A1.md](VALIDACAO-A1.md). Os dois desmarcados dependem d
 
 Estão na [spec](SPEC-A1-EXECUCAO.md#riscos-aceitos). Revisar todos antes de publicar o serviço de forma permanente.
 
+### Riscos baixos do QA, decididos em 24/12/2026
+
+Os três estão descritos no [QA](QA-A1.md#riscos).
+
+| Risco | Decisão |
+|---|---|
+| K1: entrar numa aba enquanto outra renova pode apagar o cookie novo | Fica para o front, nas telas de login. Entrar de novo resolve, e a janela é de poucos milissegundos |
+| K2: com três abas renovando juntas, uma recebe um segundo 409 | O [API.md](API.md#renovação) passa a dizer o que o cliente faz. A sessão continua válida |
+| K3: URL ou cabeçalho grande demais é recusado sem o envelope | Aceito, com a exceção escrita na RN-15. A recusa é do servidor web, antes de o serviço ver o pedido |
+
 ### Limitação conhecida: Dependabot e `packages.lock.json`
 
 O Dependabot propõe as atualizações do NuGet, mas a [documentação do
@@ -100,7 +110,10 @@ Nada disso é feito a partir deste repositório.
   o mesmo limite por IP. Confiar só no IP do Nginx e não publicar a porta do serviço: com a sub-rede inteira do Docker,
   um pedido direto da máquina também poderia forjar o endereço
 - [ ] Guardar o token de acesso só em memória; no 409 da renovação, esperar um instante e renovar de novo com o cookie
-  atual
+  atual. Um segundo 409 seguido não leva para a tela de entrada (QA, K2)
+- [ ] Coordenar as abas para nenhuma renovar a sessão enquanto outra entra ou cria conta (QA, K1)
+- [ ] Seguir as [observações do QA para o front](QA-A1.md#observações-para-o-front): cadastro recusado conta no limite, e
+  um 429 na saída não encerra a sessão
 - [ ] Não repetir sozinho um `POST /api/auth/refresh` que ficou sem resposta depois de 10 segundos: a repetição encerra
   a sessão
 - [ ] CSP completa: um script injetado na página conseguiria usar a sessão mesmo sem ler o cookie

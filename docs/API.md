@@ -63,8 +63,11 @@ Exceções ao envelope:
 - `/health` responde texto puro.
 - O JWKS e o OpenAPI têm formato próprio, sem o envelope.
 - O `400` por `Host` recusado não tem corpo, porque quem recusa é o filtro do framework antes de chegar ao serviço.
+- O que o servidor web recusa antes de o serviço ver o pedido também sai sem corpo: `400` por linha ou cabeçalho
+  malformado, `414` por URL grande demais, `431` por cabeçalhos grandes demais e `505` por versão de HTTP recusada.
 
-Toda resposta de `/api/auth` leva `Cache-Control: no-store`, inclusive os erros.
+Toda resposta de `/api/auth` leva `Cache-Control: no-store`, inclusive os erros. Só ficam de fora as recusas do servidor
+web, do último item acima.
 
 Os textos de erro do framework (404, 405, 413, 415) são os mesmos da `renda-fixa-api`. Um corpo JSON que não dá para ler
 responde 400 com `Não conseguimos ler os dados enviados. Confira e tente de novo.` Quando dá para apontar o campo, como
@@ -172,9 +175,14 @@ cliente deve trocar o token de acesso que tem pelo do corpo, e guardar o `expire
 | Pedido de outro site | 403 | Este pedido só pode ser feito pelo próprio Rende. | mantido |
 
 **O que o cliente faz com o 409.** O 409 quer dizer que outra aba, ou outro pedido do mesmo navegador, acabou de renovar
-a sessão. Nesse caso o navegador já tem o cookie novo. O cliente repete a renovação uma vez, sem apagar o cookie e sem
-mandar a pessoa entrar de novo. Se o cookie que o navegador tem ainda é o antigo, a repetição também dá 409 ou, depois
-de 10 segundos, 401.
+a sessão. Nesse caso o navegador já tem o cookie novo. O cliente espera um instante e repete a renovação, sem apagar o
+cookie e sem mandar a pessoa entrar de novo. Se o cookie que o navegador tem ainda é o antigo, a repetição também dá 409
+ou, depois de 10 segundos, 401.
+
+**Segundo 409 seguido.** Com três ou mais abas renovando juntas, a repetição de uma pode encontrar o token que a
+repetição de outra acabou de trocar. A sessão continua válida. O cliente mantém o cookie, não pede a senha e tenta de
+novo depois de uma espera curta e variável, para as abas não repetirem juntas outra vez. Depois de algumas tentativas,
+mostra um erro temporário, e não a tela de entrada: só o 401 encerra a sessão.
 
 **Renovação sem resposta.** O cliente não deve repetir sozinho uma renovação que ficou sem resposta depois de 10
 segundos. O servidor pode já ter trocado o token, e aí a repetição conta como reuso e revoga a sessão.

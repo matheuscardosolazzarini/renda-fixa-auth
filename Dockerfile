@@ -1,6 +1,6 @@
 # Bases fixadas por versão e digest (o do índice, que serve a mais de uma arquitetura): uma máquina com cache antigo não
 # constrói sobre um runtime vulnerável.
-FROM mcr.microsoft.com/dotnet/sdk:10.0.405@sha256:5545bf4f5f5188257bfb050ddc66001bb2307f92d198d637108ffd9e397ec644 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0.405@sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60 AS build
 WORKDIR /src
 
 # Primeiro só o que a restauração lê: enquanto os pacotes não mudam, esta camada vem do cache.

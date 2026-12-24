@@ -5,8 +5,8 @@ investimentos em renda fixa. Guarda as contas, confere a senha e emite os tokens
 [renda-fixa-api](https://github.com/matheuscardosolazzarini/renda-fixa-api) valida só com a chave pública, sem chamar
 este serviço a cada pedido.
 
-**Situação:** a fase A1 está implementada e testada localmente, mas ainda não foi publicada: a imagem não está no GHCR e
-o pipeline ainda não rodou no GitHub. As pendências e o que fica para as próximas fases estão no
+**Situação:** a fase A1 está concluída, e a imagem está publicada em `ghcr.io/matheuscardosolazzarini/renda-fixa-auth`. A
+`renda-fixa-api` e o front ainda não usam este serviço: a integração é o próximo passo, descrito no
 [roadmap](docs/ROADMAP.md).
 
 ## O que faz

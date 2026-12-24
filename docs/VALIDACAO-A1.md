@@ -9,15 +9,28 @@ Segunda passagem, feita depois das correções do [QA](QA-A1.md). Substitui a pr
 
 ## Veredito
 
-**APROVADA**, com duas pendências que só o GitHub Actions fecha. Elas **não estão atendidas**.
-
-| Pendência | Quando dá para conferir |
-|---|---|
-| Teste da permissão `0600` executado e verde no CI, e o CI inteiro verde | Depois de abrir o PR |
-| Imagens no GHCR, smoke do pipeline e trava da `latest` | Depois do merge: o `release.yml` roda na `main` |
+**APROVADA.** As duas pendências que só o GitHub Actions fechava foram atendidas no mesmo dia, depois desta passagem: a
+evidência está em [Fechamento no GitHub](#fechamento-no-github). O resto deste arquivo descreve o que foi visto na
+máquina, antes do commit.
 
 Nenhum critério foi reprovado. Restam duas diferenças pequenas entre a documentação e o que foi visto, na
 [seção própria](#diferenças-entre-a-documentação-e-o-que-foi-visto).
+
+## Fechamento no GitHub
+
+Conferido em 24/12/2026, depois do PR #1.
+
+| Pendência | Evidência | Resultado |
+|---|---|---|
+| Teste da permissão `0600` executado e verde no CI, e o CI inteiro verde | CI #1 e CI #2 do PR #1 verdes, em 2m34s e 3m. O `ci.yml` usa `xUnit.FailSkips=true`: com o teste pulado, o job falharia. O build e a auditoria de pacotes rodam com `-warnaserror` | ATENDIDO |
+| Imagens no GHCR, smoke do pipeline e trava da `latest` | [Release #1](https://github.com/matheuscardosolazzarini/renda-fixa-auth/actions/runs/51637270599) verde na segunda tentativa, sobre o commit `b640bea`. No GHCR, com o pacote público: a tag do SHA, a `<sha>-migrator` e a `latest`, que aponta para a mesma imagem da tag do SHA. A `latest` só é empurrada depois do smoke | ATENDIDO |
+
+A primeira tentativa da Release #1 falhou no push das imagens, com `denied`. O pacote estava sendo criado naquele momento;
+a segunda, sem mudança nenhuma no código nem nas permissões, passou.
+
+Também conferidos no repositório: "Dependabot alerts", "Dependabot security updates", "Secret Protection" e "Push
+protection" ligados; o token do Actions só com leitura por padrão; e a regra `proteger-main`, que exige PR com o check
+"Build e testes" e proíbe force push e exclusão da `main`.
 
 ## O que mudou desde a primeira passagem
 
@@ -54,7 +67,7 @@ exceção escrita na spec.
 
 Linux foi um contêiner local com o SDK 10.0.405, usuário sem privilégio (UID 1000), `xUnit.FailSkips=true` e build com
 `-warnaserror` (0 avisos, 0 erros). O teste da permissão `0600` executou e passou. É uma evidência **local**: ela não
-substitui a do CI, que continua pendente.
+substitui a do CI, conferida depois no [fechamento](#fechamento-no-github).
 
 ### Cobertura
 
@@ -105,8 +118,8 @@ idênticas e banco fora do ar usaram limites maiores, por um arquivo de override
 | Sem `Registration:Enabled`, o cadastro responde 403; sem `DemoUser`, nenhuma conta é criada; sem chave de assinatura, o serviço não sobe e diz por quê | Evidência da primeira passagem (contêiner sem essas chaves: 403, `USERS` vazia, saída 1 com a mensagem da chave). As correções não mudam esse caminho, e as suítes que o cobrem passaram | ATENDIDO |
 | Limites de login e cadastro respondem 429 com `Retry-After`, e um `X-Forwarded-For` forjado não os contorna | 6º cadastro e 11º login: 429, `retry-after=60`, texto de cada limite. Com `X-Forwarded-For` forjado, continua 429. O limite total respondeu 429, e `/health` continuou 200 | ATENDIDO |
 | Senha, tokens e chave não aparecem no log do fluxo completo, e o banco só tem os hashes | O log foi verificado no nível padrão. Busca nos logs do `auth`, do `db` e do `migrator` pelas senhas, tokens de renovação e de acesso, e-mails, chave privada, hash de senha, `Password=`, nome do cookie e `eyJ`: 0 ocorrências. Dump dos dados: 0 senhas e 0 tokens; `TOKEN_HASH` com 32 bytes | ATENDIDO |
-| O pipeline publica no GHCR a imagem e a `-migrator`, e a `latest` só se move depois do smoke | Não há PR nem execução do Actions, e o `gh` está sem login. Pela leitura do `release.yml` feita na primeira passagem, a `latest` só é empurrada depois do smoke | **PENDENTE** (CI, depois do merge) |
-| `dotnet build` sem warning, `dotnet test` verde, Domain e Application acima de 80% e nenhum pacote vulnerável | Tudo verde na máquina, nas seções acima. Falta a prova, no CI, do teste que o Windows pula | **PENDENTE** (só a parte do CI) |
+| O pipeline publica no GHCR a imagem e a `-migrator`, e a `latest` só se move depois do smoke | Não há PR nem execução do Actions, e o `gh` está sem login. Pela leitura do `release.yml` feita na primeira passagem, a `latest` só é empurrada depois do smoke | ATENDIDO depois, no [fechamento](#fechamento-no-github) |
+| `dotnet build` sem warning, `dotnet test` verde, Domain e Application acima de 80% e nenhum pacote vulnerável | Tudo verde na máquina, nas seções acima. Falta a prova, no CI, do teste que o Windows pula | ATENDIDO depois, no [fechamento](#fechamento-no-github) |
 
 ## Banco fora do ar e reinício
 
@@ -190,8 +203,8 @@ que foi repetida, mesmo quando o pedido termina bem.
 
 ## O que não foi verificado
 
-- Qualquer execução no GitHub Actions, no GHCR ou no Dependabot.
-- As opções "Dependabot alerts" e "security updates" do repositório.
+- Qualquer execução no GitHub Actions, no GHCR ou no Dependabot, e as opções de segurança do repositório. Conferidas
+  depois, no [fechamento](#fechamento-no-github).
 - O `actionlint`, pedido no passo P13 da spec: não está instalado na máquina.
 - O comportamento do cookie em navegadores e o `migrator` num Mac com ARM.
 - Nesta passagem, não foram refeitos: as partidas recusadas fora das suítes, os comandos de `dotnet run`, `dotnet ef`,

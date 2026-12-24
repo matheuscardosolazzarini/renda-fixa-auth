@@ -13,7 +13,7 @@ Atualizado em 24/12/2026.
 
 | Fase | O que entrega | Situação |
 |---|---|---|
-| A1 | Cadastro, login, renovação, saída e chave pública | implementada e [validada na máquina](VALIDACAO-A1.md) em 24/12/2026; faltam o CI do PR e a publicação |
+| A1 | Cadastro, login, renovação, saída e chave pública | concluída em 24/12/2026 (PR #1) e publicada no GHCR. Evidência na [validação](VALIDACAO-A1.md) |
 | A2 | Login com Google | depois das telas do front |
 
 Entre a A1 e a A2 há trabalho nos outros dois repositórios, descrito em
@@ -27,13 +27,13 @@ Spec: [SPEC-A1-EXECUCAO.md](SPEC-A1-EXECUCAO.md).
 
 - [x] DA-1 e DA-2 decididas em 24/12/2026: senha de 15 a 128 caracteres e lista de senhas comuns embutida (RN-02 da
   [ESPECIFICACAO](ESPECIFICACAO.md#regras-de-negócio))
-- [ ] Commit da base na `main`, repositório criado no GitHub, com "Dependabot alerts" e "Dependabot security updates"
+- [x] Commit da base na `main`, repositório criado no GitHub, com "Dependabot alerts" e "Dependabot security updates"
   ligados nas configurações, e branch da fase
 - [x] SDK do .NET 10 instalado na máquina (10.0.405, em 24/12/2026; antes só havia o 8)
 
 ### Critérios de conclusão
 
-Evidência em [VALIDACAO-A1.md](VALIDACAO-A1.md). Os dois desmarcados dependem do GitHub Actions.
+Evidência em [VALIDACAO-A1.md](VALIDACAO-A1.md).
 
 - [x] `docker compose up`, numa máquina só com Docker, sobe banco, migração e serviço sem passo manual, com o usuário de
   demonstração; subir de novo não duplica a conta nem troca a chave
@@ -50,9 +50,9 @@ Evidência em [VALIDACAO-A1.md](VALIDACAO-A1.md). Os dois desmarcados dependem d
   assinatura, o serviço não sobe e diz por quê
 - [x] Limites de login e cadastro respondem 429 com `Retry-After`, e um `X-Forwarded-For` forjado não os contorna
 - [x] Senha, tokens e chave não aparecem no log do fluxo completo, e o banco só tem os hashes
-- [ ] O pipeline publica no GHCR a imagem e a `-migrator`, e a `latest` só se move depois do smoke, que valida a
+- [x] O pipeline publica no GHCR a imagem e a `-migrator`, e a `latest` só se move depois do smoke, que valida a
   assinatura do token pelo JWKS (só dá para conferir depois do merge: o `release.yml` roda na `main`)
-- [ ] `dotnet build` sem warning, `dotnet test` verde, Domain e Application acima de 80% de cobertura e nenhum pacote
+- [x] `dotnet build` sem warning, `dotnet test` verde, Domain e Application acima de 80% de cobertura e nenhum pacote
   com vulnerabilidade conhecida
 
 ### Riscos aceitos
@@ -94,13 +94,16 @@ cadastrasse antes o e-mail de outra pessoa ficaria com acesso à conta quando el
 
 Nada disso é feito a partir deste repositório.
 
-### renda-fixa-api, depois da migração dela para o .NET 10
+### renda-fixa-api, na fase F18 dela
+
+A API continua no .NET 8, por decisão do Matheus (24/12/2026). Não muda nada na validação do token.
 
 - [ ] Validar o token de acesso pelo JWKS: aceitar só ES256 e `typ` igual a `at+jwt`, conferir `iss`, `aud` e `exp` e
   definir a tolerância de relógio (o padrão do ASP.NET Core soma 5 minutos aos 15 do token)
 - [ ] Buscar o JWKS só por rede interna confiável; fora dela, com TLS. Quem alterar essa resposta emite tokens aceitos
 - [ ] Separar os dados por usuário, pelo `sub` do token
-- [ ] Dar um dono aos investimentos que já existem
+- [ ] Todo investimento nasce com dono. Os investimentos e depósitos que já existem são apagados antes da migração, e não
+  atribuídos a uma conta (decisão de 24/12/2026)
 
 ### renda-fixa-web
 

@@ -27,7 +27,7 @@ RUN ConnectionStrings__DefaultConnection="Host=ficticio.invalid;Database=fictici
     --target-runtime linux-x64 \
     --output /out/efbundle
 
-FROM mcr.microsoft.com/dotnet/runtime-deps:10.0.16@sha256:dee4aa36c48cba69069b466dc210700953c78753d5348fc28e9c33f86418ddc7 AS final
+FROM mcr.microsoft.com/dotnet/runtime-deps:10.0.16@sha256:14ef568e29509363c849d0817d7cce71220d0c8b14d30911546320c956c09329 AS final
 WORKDIR /app
 
 COPY --from=build --chmod=0755 /out/efbundle /app/efbundle

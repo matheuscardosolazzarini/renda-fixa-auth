@@ -1,0 +1,11 @@
+{
+  "attribution": {
+    "commit": "",
+    "pr": "",
+    "sessionUrl": false
+  },
+  "permissions": {
+    "additionalDirectories": ["../renda-fixa-api", "../renda-fixa-web"],
+    "deny": ["Edit(//**/renda-fixa-api/**)", "Edit(//**/renda-fixa-web/**)"]
+  }
+}

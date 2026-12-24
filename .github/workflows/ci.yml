@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  # O release.yml reaproveita estes mesmos passos como condição para publicar a imagem.
+  workflow_call:
+
+# Sem este bloco, PR de branch do próprio repositório herdaria o padrão do repositório, que pode incluir escrita.
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build e testes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Nenhum passo faz git push; sem isso o token ficaria gravado em .git/config.
+          persist-credentials: false
+
+      - name: Configurar .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      # É também a auditoria de pacotes: a restauração confere os diretos e os transitivos contra as vulnerabilidades
+      # publicadas, e com -warnaserror um pacote vulnerável (NU1901 a NU1904) ou uma consulta que não respondeu
+      # (NU1900) derruba o job.
+      - name: Restore e auditoria de pacotes
+        run: dotnet restore --locked-mode -warnaserror
+
+      - name: Build (Release)
+        run: dotnet build --configuration Release --no-restore -warnaserror
+
+      # Nos testes, xUnit.FailSkips faz teste pulado contar como falha. O da permissão 0600 é pulado no Windows: só aqui
+      # há prova de que ele roda e passa. O de arquivo sem permissão de leitura exige que o runner não seja root.
+      #
+      # A arquitetura vem antes dos passos que usam o Docker: uma violação de camada falha em segundos.
+      - name: Testes de Arquitetura
+        run: dotnet test tests/Rende.Auth.Architecture.Tests --configuration Release --no-build -- xUnit.FailSkips=true
+
+      # Um projeto por vez, como na API: num `dotnet test` só na solution, o coletor de cobertura pode deixar um
+      # relatório vazio.
+      - name: Testes de Domain (com cobertura)
+        run: >
+          dotnet test tests/Rende.Auth.Domain.Tests --configuration Release --no-build
+          --settings coverlet.runsettings --collect:"XPlat Code Coverage" --results-directory ./coverage/Domain
+          -- xUnit.FailSkips=true
+
+      - name: Testes de Application (com cobertura)
+        run: >
+          dotnet test tests/Rende.Auth.Application.Tests --configuration Release --no-build
+          --settings coverlet.runsettings --collect:"XPlat Code Coverage" --results-directory ./coverage/Application
+          -- xUnit.FailSkips=true
+
+      # Daqui em diante os testes usam o Docker do runner (PostgreSQL e Ryuk, pelo Testcontainers). `toomanyrequests` é
+      # o limite de download anônimo do Docker Hub, e não falha do código.
+      - name: Testes de Infrastructure (com cobertura)
+        run: >
+          dotnet test tests/Rende.Auth.Infrastructure.Tests --configuration Release --no-build
+          --settings coverlet.runsettings --collect:"XPlat Code Coverage" --results-directory ./coverage/Infrastructure
+          -- xUnit.FailSkips=true
+
+      - name: Testes de Api (com cobertura)
+        run: >
+          dotnet test tests/Rende.Auth.Api.Tests --configuration Release --no-build
+          --settings coverlet.runsettings --collect:"XPlat Code Coverage" --results-directory ./coverage/Api
+          -- xUnit.FailSkips=true
+
+      - name: Publicar relatório de cobertura
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-report
+          path: ./coverage
+          # Num "Re-run failed jobs" o artefato da tentativa anterior já existe.
+          overwrite: true

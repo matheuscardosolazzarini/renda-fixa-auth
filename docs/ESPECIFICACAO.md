@@ -112,6 +112,10 @@ proxy configurado.
 próprios), o 204 (sem corpo) e o 400 por `Host` recusado (sem corpo, porque quem responde é o filtro do framework). Toda
 resposta de `/api/auth` leva `Cache-Control: no-store`.
 
+O que o servidor web recusa antes de o serviço ver o pedido fica fora das duas regras e sai sem corpo e sem `no-store`:
+400 (linha ou cabeçalho malformado), 414 (URL grande demais), 431 (cabeçalhos grandes demais) e 505 (versão de HTTP
+recusada). Essas respostas não têm token nem dado de conta (decisão de 24/12/2026).
+
 **RN-16. Usuário de demonstração.** Criado na partida só se `DemoUser:Email` e `DemoUser:Password` estiverem
 configurados, mesmo com o cadastro fechado. Os dois seguem a RN-01 e a RN-02. Se o e-mail já tem conta, nada muda, nem a
 senha. Só o `docker-compose.yml` os define, com valores públicos. Cada partida com ele configurado deixa um aviso no

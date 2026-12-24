@@ -14,7 +14,7 @@ Documento de execução para agente. Objetivo: entregar cadastro, login, renova�
 
 Linha de base em 24/12/2026: repositório sem commit, pastas de `src/` e `tests/` vazias, zero testes. As portas 8081 e
 5433 estão livres; 8080, 5432 e 8090 são das stacks `renda-fixa-api` e `rende`, que não podem ser tocadas. A máquina só
-tem o SDK 8: **o SDK do .NET 10 precisa ser instalado antes do P1**. O Docker precisa estar no ar para os testes de
+tinha o SDK 8; o SDK do .NET 10 (10.0.405) foi instalado antes do P1. O Docker precisa estar no ar para os testes de
 Infrastructure e de Api.
 
 ### Medições
@@ -371,9 +371,9 @@ Os erros do framework (404, 405, 408, 413, 415, 500 e JSON ilegível) usam os te
 - `scripts/smoke.mjs`, só com módulos do Node: cadastro, login, renovação, token antigo com 409, saída, renovação depois
   da saída com 401 e assinatura conferida com a chave do JWKS. Não imprime token. Serve também de teste do Compose no
   P12.
-- Dependabot de `github-actions`, `docker` e `nuget`, semanal, com `cooldown` de 7 dias. As imagens `dotnet/sdk`,
-  `dotnet/aspnet` e `dotnet/runtime-deps` ficam presas ao major 10. O Dependabot não abre correção de segurança para
-  imagem: uma base com vulnerabilidade conhecida é atualizada à mão, sem esperar o ciclo semanal.
+- Dependabot de `github-actions`, `docker`, `docker-compose` e `nuget`, semanal, com `cooldown` de 7 dias. As imagens
+  `dotnet/sdk`, `dotnet/aspnet` e `dotnet/runtime-deps` ficam presas ao major 10. O Dependabot não abre correção de
+  segurança para imagem: uma base com vulnerabilidade conhecida é atualizada à mão, sem esperar o ciclo semanal.
 - No `nuget`, que a API não tem, um grupo só com todos os pacotes. Os que acompanham o .NET ficam no major 10, com
   `ignore` de `version-update:semver-major`: `Microsoft.AspNetCore.*`, `Microsoft.EntityFrameworkCore.*`,
   `Microsoft.Extensions.*`, `Microsoft.Bcl.Cryptography`, `Npgsql.EntityFrameworkCore.PostgreSQL` e `dotnet-ef`. O PR
@@ -482,7 +482,7 @@ Banco e concorrência sempre contra PostgreSQL real, com conexões separadas. Os
 | RN-17 | cada arquivo recusado da D-7; gera só com a opção; não sobrescreve arquivo inválido; nenhum temporário sobra; permissão `0600` | Infrastructure, Api |
 | RN-18 | cada linha da tabela de configuração: código 1, nome da chave e valor ausente da saída | Api |
 | RN-19 | não há código na A1; conta sem senha é aceita no banco | Infrastructure |
-| RN-20 | cada evento da regra aparece, com o nível e o id da conta; vencido um bloqueio, o primeiro erro sai como senha errada, e não como bloqueio; o mesmo log não tem a senha, os tokens nem o e-mail | Api |
+| RN-20 | cada evento da regra aparece, com o nível e o id da conta; vencido um bloqueio, o primeiro erro sai como senha errada, e não como bloqueio; o mesmo log não tem a senha, os tokens nem o e-mail | Api, Infrastructure |
 
 - A hora controlada vem de um `TimeProvider` de teste, `private sealed` com sufixo `Stub`. Nenhum teste espera o
   relógio.
@@ -492,6 +492,19 @@ Banco e concorrência sempre contra PostgreSQL real, com conexões separadas. Os
   o bloqueio por outra conexão no meio da conferência. Com `Task.WhenAll`, esse teste passaria quase sempre sem a regra.
 - A permissão `0600` só existe fora do Windows. O teste usa `[Fact(SkipUnless = ...)]` e aparece como pulado na máquina
   do Matheus: é a única exceção ao "nenhum `Skip`" do verificador, e a evidência vem do CI, em Linux.
+
+## Ajustes durante a implementação
+
+De 24/12/2026. Nenhum muda uma regra da especificação.
+
+| Onde | O que mudou | Motivo |
+|---|---|---|
+| D-7 | No Linux, o arquivo temporário da chave recebe o nome final com `link(2)`, da libc, e não com `File.Move` | Fora do Windows, o `File.Move` sem sobrescrever confere e move em dois passos: duas instâncias juntas poderiam trocar a chave uma da outra |
+| D-7 | O PEM é aceito só com um bloco, sem nada em volta; chave cifrada é recusada | Um arquivo com mais de um bloco deixa dúvida sobre qual chave vale |
+| D-8 | Se o servidor ou a rede derrubar a conexão com o banco, a operação recomeça do zero, no máximo duas vezes. Tempo esgotado, banco parado e recusa do banco não se repetem | Depois de um reinício do banco, o primeiro pedido respondia 500 (QA, B2). A troca continua atômica: cada tentativa refaz a trava, e uma troca já confirmada volta como 409 |
+| D-12 | As linhas de pedido do ASP.NET Core só saem a partir de `Warning`, sem depender da configuração. `Include Error Detail` e `Log Parameters` são desligados no código, mesmo que a connection string os peça | O padrão seguro não depende de configuração |
+| Tabelas | A tabela de passkeys do Identity 10 também sai do modelo com `Ignore` | Nada a usa |
+| Pipeline | Dependabot também de `docker-compose` | O ecossistema `docker` não lê o Compose, e a imagem do PostgreSQL ficaria parada |
 
 ## Critérios
 

@@ -1,0 +1,70 @@
+# Ações fixadas por SHA, imagens por digest e pacotes travados não se atualizam sozinhos: o Dependabot abre o PR.
+# O cooldown só propõe versão publicada há 7 dias, tempo de uma versão comprometida ser retirada. Correção de segurança
+# não espera o cooldown, mas para imagem o Dependabot não abre nenhuma: base vulnerável é atualizada à mão.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
+  # Dockerfile e Dockerfile.migrator. A imagem do service container do release.yml não é lida e se atualiza à mão.
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    # O projeto fica no .NET 10; patches e digests continuam chegando.
+    ignore:
+      - dependency-name: "dotnet/sdk"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "dotnet/aspnet"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "dotnet/runtime-deps"
+        update-types: ["version-update:semver-major"]
+
+  # O ecossistema docker não lê Compose: sem este, a imagem do PostgreSQL do docker-compose.yml ficaria parada.
+  - package-ecosystem: docker-compose
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    # Trocar o major do PostgreSQL deixa o volume local ilegível sem migração dos dados.
+    ignore:
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
+
+  # Um grupo só: os pacotes dependem uns dos outros, e PRs separados conflitam nos packages.lock.json. O PR pode falhar
+  # no `restore --locked-mode`; a causa e a correção estão no docs/ROADMAP.md.
+  - package-ecosystem: nuget
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      nuget:
+        patterns:
+          - "*"
+    # Acompanham o .NET: o major seguinte exige o framework seguinte.
+    ignore:
+      - dependency-name: "Microsoft.AspNetCore.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.EntityFrameworkCore.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.Extensions.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.Bcl.Cryptography"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Npgsql.EntityFrameworkCore.PostgreSQL"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "dotnet-ef"
+        update-types: ["version-update:semver-major"]

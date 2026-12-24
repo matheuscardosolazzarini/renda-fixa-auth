@@ -1,0 +1,60 @@
+# Ambiente local. Tudo o que parece segredo aqui (senha do banco e usuário de demonstração) é PÚBLICO, está no
+# repositório e não serve para nada além desta máquina. Por isso nenhuma porta sai de 127.0.0.1.
+name: rende-auth
+
+services:
+  db:
+    image: postgres:16.16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    environment:
+      POSTGRES_DB: rende_auth
+      POSTGRES_USER: rende_auth
+      POSTGRES_PASSWORD: rende_auth
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      # Pelo -h: na criação do banco há um servidor provisório que só atende pelo socket, e a migração não o alcança.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U rende_auth -d rende_auth"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrator:
+    build:
+      context: .
+      dockerfile: Dockerfile.migrator
+    # O bundle é linux-x64.
+    platform: linux/amd64
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      ConnectionStrings__DefaultConnection: "Host=db;Port=5432;Database=rende_auth;Username=rende_auth;Password=rende_auth;GSS Encryption Mode=Disable"
+
+  auth:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__DefaultConnection: "Host=db;Port=5432;Database=rende_auth;Username=rende_auth;Password=rende_auth;GSS Encryption Mode=Disable"
+      SigningKey__Path: /var/lib/rende-auth/signing-key.pem
+      # Só aqui: fora do Compose a chave é criada por quem instala.
+      SigningKey__GenerateIfMissing: "true"
+      # Só aqui: o padrão é o cadastro fechado.
+      Registration__Enabled: "true"
+      # Valores PÚBLICOS, de demonstração: qualquer pessoa que leia o repositório entra com eles.
+      DemoUser__Email: demo@example.com
+      DemoUser__Password: rende-demonstracao
+    ports:
+      - "127.0.0.1:8081:8080"
+    volumes:
+      - signing-key:/var/lib/rende-auth
+
+volumes:
+  db-data:
+  signing-key:

@@ -1,0 +1,39 @@
+# Imagem de migração: gera o migration bundle a partir do código e carrega só ele. Na renda-fixa-api o bundle vem pronto
+# do pipeline; aqui a mesma receita serve ao pipeline e ao `docker compose up`, que não tem passo manual.
+FROM mcr.microsoft.com/dotnet/sdk:10.0.405@sha256:5545bf4f5f5188257bfb050ddc66001bb2307f92d198d637108ffd9e397ec644 AS build
+WORKDIR /src
+
+COPY Directory.Build.props global.json ./
+COPY .config/dotnet-tools.json .config/
+
+COPY src/Rende.Auth.Domain/Rende.Auth.Domain.csproj src/Rende.Auth.Domain/packages.lock.json src/Rende.Auth.Domain/
+COPY src/Rende.Auth.Application/Rende.Auth.Application.csproj src/Rende.Auth.Application/packages.lock.json src/Rende.Auth.Application/
+COPY src/Rende.Auth.Infrastructure/Rende.Auth.Infrastructure.csproj src/Rende.Auth.Infrastructure/packages.lock.json src/Rende.Auth.Infrastructure/
+COPY src/Rende.Auth.Api/Rende.Auth.Api.csproj src/Rende.Auth.Api/packages.lock.json src/Rende.Auth.Api/
+
+RUN dotnet tool restore
+RUN dotnet restore src/Rende.Auth.Api/Rende.Auth.Api.csproj --locked-mode
+
+COPY src/ src/
+
+# A conexão é fictícia: a fábrica do contexto exige uma, e gerar o bundle não abre banco nenhum. Vale só para este
+# comando, num estágio que não vai para a imagem final.
+RUN ConnectionStrings__DefaultConnection="Host=ficticio.invalid;Database=ficticio;Username=ficticio" \
+    dotnet ef migrations bundle \
+    --project src/Rende.Auth.Infrastructure \
+    --startup-project src/Rende.Auth.Api \
+    --configuration Release \
+    --self-contained \
+    --target-runtime linux-x64 \
+    --output /out/efbundle
+
+FROM mcr.microsoft.com/dotnet/runtime-deps:10.0.16@sha256:dee4aa36c48cba69069b466dc210700953c78753d5348fc28e9c33f86418ddc7 AS final
+WORKDIR /app
+
+COPY --from=build --chmod=0755 /out/efbundle /app/efbundle
+
+# A base já traz o usuário sem privilégio `app` (UID 1654).
+USER app
+
+# A conexão verdadeira chega só em ConnectionStrings__DefaultConnection, a mesma variável do serviço.
+ENTRYPOINT ["/app/efbundle"]

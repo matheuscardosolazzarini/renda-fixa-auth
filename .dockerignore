@@ -1,0 +1,20 @@
+**/bin
+**/obj
+.git
+.vs
+.vscode
+**/TestResults
+**/*.user
+artifacts/
+efbundle
+**/StrykerOutput
+# Sem o **/ o padrão só vale na raiz do contexto.
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.p8
+**/*.p12
+**/keys/
+# Tem a conexão do banco local e não entra nem no estágio de build.
+**/appsettings.Development.json

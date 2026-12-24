@@ -1,0 +1,175 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    # Nada daqui entra nas imagens. O ci.yml continua rodando no push à main.
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+      - "tests/**"
+      - ".claude/**"
+  # Republica a `latest` à mão depois de um smoke instável. Passa pela mesma trava do push.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Uma execução por vez, sem cancelar a que está em andamento: a ordem das execuções é a ordem em que a `latest` se move.
+# Se várias chegarem enquanto uma roda, o GitHub deixa na fila só a mais recente.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: CI
+    # A forma `./` é a que o GitHub documenta para workflow reutilizável do próprio repositório, no mesmo commit; o aviso
+    # self-repository do zizmor, que sugere `$/...`, fica suprimido como na renda-fixa-api.
+    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+
+  # Não há job separado para o migration bundle, como há na renda-fixa-api: aqui ele é compilado dentro do
+  # `docker build`, que não recebe o token e roda antes do login no GHCR.
+  release:
+    name: Imagens, smoke e latest
+    needs: ci
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # empurrar as imagens para o GHCR
+    env:
+      IMAGE: ghcr.io/matheuscardosolazzarini/renda-fixa-auth
+      # Valores do contexto entram no shell só por variável de ambiente, nunca interpolados no script.
+      COMMIT_SHA: ${{ github.sha }}
+      REPOSITORY: ${{ github.repository }}
+      # Banco descartável do smoke: a senha não é segredo, o service container morre com o job.
+      SMOKE_CONNECTION: "Host=localhost;Port=5432;Database=smoke;Username=smoke;Password=smoke"
+    services:
+      postgres:
+        # A mesma imagem do docker-compose.yml. O Dependabot não atualiza imagem de service container: quando o PR dele
+        # mudar o Compose, trocar aqui também, à mão.
+        image: postgres:16.16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+        env:
+          POSTGRES_DB: smoke
+          POSTGRES_USER: smoke
+          POSTGRES_PASSWORD: smoke
+        ports:
+          - 5432:5432
+        # Pelo -h: na criação do banco há um servidor provisório que só atende pelo socket.
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U smoke -d smoke"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # O rótulo `source` liga o pacote do GHCR a este repositório; `revision` registra o commit.
+      - name: Build da imagem (candidata)
+        run: >
+          docker build
+          --tag "$IMAGE:$COMMIT_SHA"
+          --label "org.opencontainers.image.source=https://github.com/$REPOSITORY"
+          --label "org.opencontainers.image.revision=$COMMIT_SHA"
+          .
+
+      - name: Build da imagem de migração (candidata)
+        run: >
+          docker build
+          --file Dockerfile.migrator
+          --tag "$IMAGE:$COMMIT_SHA-migrator"
+          --label "org.opencontainers.image.source=https://github.com/$REPOSITORY"
+          --label "org.opencontainers.image.revision=$COMMIT_SHA"
+          .
+
+      # O token vai por variável de ambiente e stdin, fora da linha de comando.
+      - name: Login no GHCR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+
+      # A tag do SHA é a candidata: só a `latest` indica versão aprovada. A de migração nunca ganha `latest`.
+      - name: Push das imagens (tag do SHA)
+        run: |
+          docker push "$IMAGE:$COMMIT_SHA"
+          docker push "$IMAGE:$COMMIT_SHA-migrator"
+
+      # O smoke prova o caminho de produção: a chave é criada por quem instala, sem a geração automática. Vale só para
+      # este job. O dono é o usuário da imagem (UID 1654), que é quem precisa ler um arquivo 0600.
+      - name: Smoke - criar a chave de assinatura
+        run: |
+          umask 077
+          openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$RUNNER_TEMP/signing-key.pem"
+          chmod 600 "$RUNNER_TEMP/signing-key.pem"
+          sudo chown 1654:1654 "$RUNNER_TEMP/signing-key.pem"
+
+      # A cópia local é removida para a imagem vir do GHCR, e não do cache do build. `--network host` alcança o
+      # PostgreSQL do service container.
+      - name: Smoke - aplicar as migrations pela imagem de migração baixada do GHCR
+        run: |
+          docker image rm "$IMAGE:$COMMIT_SHA-migrator"
+          docker pull "$IMAGE:$COMMIT_SHA-migrator"
+          docker run --rm --network host \
+            -e ConnectionStrings__DefaultConnection="$SMOKE_CONNECTION" \
+            "$IMAGE:$COMMIT_SHA-migrator"
+
+      - name: Smoke - subir a imagem baixada do GHCR
+        run: |
+          docker image rm "$IMAGE:$COMMIT_SHA"
+          docker pull "$IMAGE:$COMMIT_SHA"
+          docker run -d --name auth --network host \
+            -e ASPNETCORE_ENVIRONMENT=Production \
+            -e ConnectionStrings__DefaultConnection="$SMOKE_CONNECTION" \
+            -e SigningKey__Path=/run/rende-auth/signing-key.pem \
+            -e Registration__Enabled=true \
+            --volume "$RUNNER_TEMP/signing-key.pem:/run/rende-auth/signing-key.pem:ro" \
+            "$IMAGE:$COMMIT_SHA"
+
+      # O script espera o /health (60 s) e não imprime token. Usa o Node que já vem no runner.
+      - name: Smoke - fluxo completo e assinatura conferida pelo JWKS
+        run: node scripts/smoke.mjs http://127.0.0.1:8080
+
+      - name: Smoke - logs do serviço (em caso de falha)
+        if: failure()
+        run: docker logs auth || echo "o contêiner auth não foi criado"
+
+      - name: Smoke - remover o contêiner e a chave
+        if: always()
+        run: |
+          docker rm --force auth
+          sudo rm -f "$RUNNER_TEMP/signing-key.pem"
+
+      # Só a main move a `latest`, e só se este commit ainda for o topo dela agora: sem isso, um re-run ou dispatch de
+      # execução antiga empurraria a `latest` para trás. Se a consulta falhar, o passo falha e a tag não se move.
+      - name: Decidir se a latest deve mover
+        id: latest_gate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::warning::A execução não é da main; a tag latest não foi movida."
+            echo "move=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          head_sha=$(gh api "repos/$REPOSITORY/commits/main" --jq .sha)
+          if [ "$head_sha" != "$COMMIT_SHA" ]; then
+            echo "::warning::O commit $COMMIT_SHA não é mais o topo da main ($head_sha); a tag latest não foi movida."
+            echo "move=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "move=true" >> "$GITHUB_OUTPUT"
+
+      # Só chega aqui se o smoke passou e a trava liberou.
+      - name: Push da imagem (tag latest)
+        if: steps.latest_gate.outputs.move == 'true'
+        run: |
+          docker tag "$IMAGE:$COMMIT_SHA" "$IMAGE:latest"
+          docker push "$IMAGE:latest"

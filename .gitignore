@@ -152,6 +152,8 @@ _TeamCity*
 coverage*.json
 coverage*.xml
 coverage*.info
+# Pasta de resultados da cobertura (docs/TESTES.md)
+coverage/
 
 # Visual Studio code coverage results
 *.coverage

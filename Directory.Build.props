@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <!-- Restore reprodutível: cada projeto tem packages.lock.json, usado com restore em modo travado. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+</Project>

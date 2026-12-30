@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Npgsql;
+using Rende.Auth.Application.Sessions;
 using Rende.Auth.Infrastructure.Identity;
 using Rende.Auth.Tests.Shared;
 
@@ -155,6 +156,53 @@ public sealed class DroppedConnectionTests(PostgreSqlFixture postgres) : ApiTest
         Assert.Equal(Start, Assert.Single(await ReadSessionsAsync()).RevokedAt);
     }
 
+    // RN-23 (D-19): a consulta confirma primeiro. A confirmação que se perde é a da gravação, a segunda.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // a segunda queda é na trava da conta, na repetição
+    public async Task Troca_de_senha_com_a_confirmacao_da_gravacao_perdida_responde_200_com_o_unico_token_valido(
+        bool dropsTwice)
+    {
+        // Arrange
+        var commit = new LostCommitStub();
+        var accountLock = new AccountLockDropStub();
+        ConfigureServices = services => services.ConfigureDbContext<AuthDbContext>(
+            options => options.AddInterceptors(commit, accountLock));
+        var token = await OpenSessionAsync();
+        await LoginAsync();
+        var oldHash = await ReadPasswordHashAsync();
+        string? hashWhenLost = null;
+        commit.LoseAfter(2, async () =>
+        {
+            hashWhenLost = await ReadPasswordHashAsync();
+            accountLock.DropNext = dropsTwice;
+        });
+
+        // Act
+        var response = await ChangePasswordAsync(token);
+
+        // Assert: a senha nova já estava no banco quando a resposta da gravação se perdeu.
+        Assert.NotNull(hashWhenLost);
+        Assert.NotEqual(oldHash, hashWhenLost);
+        Assert.False(accountLock.DropNext);
+        Assert.Equal(200, (int)response.StatusCode);
+        var next = TokenFrom(response);
+        var kept = Assert.Single(await ReadSessionsAsync(), session => session.RevokedAt is null);
+        Assert.Equal(2, kept.Tokens.Count);
+        Assert.Equal(
+            RefreshTokenSecret.HashOf(next),
+            Assert.Single(kept.Tokens, stored => stored.ExchangedAt is null).TokenHash);
+        Assert.Single(Logs.Entries, entry =>
+            entry.Message.EndsWith("Outras sessões encerradas: 1.", StringComparison.Ordinal));
+        // Um pedido novo com o cookie antigo, e a senha que já não é a atual: nada é contado.
+        await AssertRefusalAsync(await ChangePasswordAsync(token), 409, JustExchangedMessage);
+        Assert.All(await ReadSessionsAsync(), session => Assert.Equal(0, session.PasswordFailures));
+        Assert.Equal(200, (int)(await RefreshAsync(next)).StatusCode);
+    }
+
+    private Task<string?> ReadPasswordHashAsync() =>
+        UseDatabaseAsync(context => context.Users.Select(user => user.PasswordHash).SingleAsync(CancellationToken));
+
     private LostCommitStub UseLostCommit()
     {
         var commit = new LostCommitStub();
@@ -221,15 +269,54 @@ public sealed class DroppedConnectionTests(PostgreSqlFixture postgres) : ApiTest
     // O banco confirma e a resposta não chega: o mesmo erro de uma conexão que cai na hora.
     private sealed class LostCommitStub : DbTransactionInterceptor
     {
-        private int _lose;
+        private int _commitsLeft;
+        private Func<Task>? _beforeLoss;
 
-        public void LoseNext() => _lose = 1;
+        public void LoseNext() => _commitsLeft = 1;
 
-        public override Task TransactionCommittedAsync(
+        // Perde a resposta do commit de número commit, contado a partir daqui, depois de rodar beforeLoss.
+        public void LoseAfter(int commit, Func<Task> beforeLoss)
+        {
+            _beforeLoss = beforeLoss;
+            _commitsLeft = commit;
+        }
+
+        public override async Task TransactionCommittedAsync(
             DbTransaction transaction, TransactionEndEventData eventData,
-            CancellationToken cancellationToken = default) =>
-            Interlocked.Exchange(ref _lose, 0) == 1
-                ? throw new NpgsqlException("A resposta se perdeu.", new EndOfStreamException())
-                : Task.CompletedTask;
+            CancellationToken cancellationToken = default)
+        {
+            if (_commitsLeft == 0 || --_commitsLeft != 0)
+            {
+                return;
+            }
+
+            if (_beforeLoss is { } beforeLoss)
+            {
+                await beforeLoss();
+            }
+
+            throw Lost();
+        }
+
+        public static NpgsqlException Lost() => new("A resposta se perdeu.", new EndOfStreamException());
+    }
+
+    private sealed class AccountLockDropStub : DbCommandInterceptor
+    {
+        public bool DropNext { get; set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (DropNext && command.CommandText.Contains("FROM \"USERS\"")
+                && command.CommandText.Contains("FOR UPDATE"))
+            {
+                DropNext = false;
+                throw LostCommitStub.Lost();
+            }
+
+            return ValueTask.FromResult(result);
+        }
     }
 }

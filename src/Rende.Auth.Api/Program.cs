@@ -29,7 +29,7 @@ catch (InvalidConfigurationException exception)
     return 1;
 }
 
-// O maior corpo válido, o de um cadastro, fica abaixo de 2 KB.
+// Os corpos válidos, de cadastro, login e troca de senha, ficam muito abaixo disto.
 const long maxRequestBodyBytes = 16 * 1024;
 
 builder.Services.AddUrlLogFloor();
@@ -75,9 +75,13 @@ builder.Services.AddRateLimiter(options =>
         "Foram muitas tentativas de entrar em pouco tempo. Espere um minuto e tente de novo."));
     options.AddPolicy(IpRateLimits.RegisterPolicy, new IpRateLimitPolicy(
         settings.RegistrationsPerMinute, "Foram muitos cadastros em pouco tempo. Espere um minuto e tente de novo."));
+    options.AddPolicy(IpRateLimits.PasswordChangePolicy, new IpRateLimitPolicy(
+        settings.PasswordChangesPerMinute,
+        "Foram muitas tentativas de trocar a senha em pouco tempo. Espere um minuto e tente de novo."));
 });
 
-builder.Services.AddApplication(settings.CommonPasswords, settings.RegistrationEnabled);
+builder.Services.AddApplication(
+    settings.CommonPasswords, settings.RegistrationEnabled, demoAccountEmail: settings.DemoUser?.Email);
 builder.Services.AddInfrastructure(settings.ConnectionString);
 builder.Services.AddAccessTokens(
     settings.SigningKeyPath, settings.GenerateSigningKeyIfMissing, settings.AccessTokens);
@@ -92,8 +96,12 @@ builder.Services.AddOptions<MvcOptions>().Configure<IOptions<JsonOptions>>((opti
 {
     var index = options.InputFormatters.IndexOf(
         options.InputFormatters.OfType<SystemTextJsonInputFormatter>().Single());
-    options.InputFormatters[index] = new ReadableContentTypeJsonInputFormatter(
+    var formatter = new ReadableContentTypeJsonInputFormatter(
         json.Value, NullLogger<SystemTextJsonInputFormatter>.Instance);
+    // O OpenAPI anuncia os tipos do leitor. Os outros que ele traz de fábrica as rotas recusam com 415.
+    formatter.SupportedMediaTypes.Clear();
+    formatter.SupportedMediaTypes.Add("application/json");
+    options.InputFormatters[index] = formatter;
 });
 
 // Sem isso, os erros que o [ApiController] devolve antes do controller sairiam em ProblemDetails, fora do envelope.

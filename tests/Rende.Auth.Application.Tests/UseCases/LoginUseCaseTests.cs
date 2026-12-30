@@ -125,7 +125,7 @@ public sealed class LoginUseCaseTests : UseCaseTestBase
     // RN-11
 
     [Fact]
-    public async Task Login_certo_revoga_a_sessao_do_cookie_antes_de_criar_a_nova()
+    public async Task Login_certo_cria_a_sessao_nova_antes_de_revogar_a_do_cookie()
     {
         // Arrange
         var account = Accounts.Add(Email, Password);
@@ -136,7 +136,7 @@ public sealed class LoginUseCaseTests : UseCaseTestBase
         await Login().ExecuteAsync(new LoginRequest(Email, Password), token);
 
         // Assert
-        Assert.Equal(["accounts.Authenticate", "sessions.Change", "sessions.Add"], Journal);
+        Assert.Equal(["accounts.Authenticate", "sessions.Add", "sessions.Change"], Journal);
         Assert.Equal(Start, previous.RevokedAt);
         Assert.Null(other.RevokedAt);
         Assert.Null(Assert.Single(Sessions.All, s => s != previous && s != other).RevokedAt);
@@ -194,6 +194,43 @@ public sealed class LoginUseCaseTests : UseCaseTestBase
         // Assert
         Assert.Equal(200, response.StatusCode);
         Assert.Null(other.RevokedAt);
+    }
+
+    // RN-23
+
+    [Fact]
+    public async Task A_sessao_e_aberta_com_o_carimbo_lido_na_conferencia()
+    {
+        // Arrange
+        var account = Accounts.Add(Email, Password);
+
+        // Act
+        await Login().ExecuteAsync(new LoginRequest(Email, Password), null);
+
+        // Assert
+        Assert.Equal([account.CredentialStamp], Sessions.ReceivedStamps);
+    }
+
+    [Fact]
+    public async Task Abertura_recusada_responde_o_401_comum_sem_encerrar_a_sessao_do_cookie()
+    {
+        // Arrange
+        var account = Accounts.Add(Email, Password);
+        var (session, token) = SeedSession(account.Id);
+        Sessions.RefusesToOpen = true;
+
+        // Act
+        var response = await Login().ExecuteAsync(new LoginRequest(Email, Password), token);
+
+        // Assert
+        AssertError(response, 401, Refused);
+        Assert.Null(response.LogDetail);
+        Assert.Null(session.RevokedAt);
+        Assert.Equal(["accounts.Authenticate", "sessions.Add"], Journal);
+        var entry = Assert.Single(Logs);
+        Assert.Equal(LogLevel.Information, entry.Level);
+        Assert.Equal($"Login recusado: a senha da conta {account.Id} mudou durante a entrada.", entry.Message);
+        AssertDoesNotContain(entry.Text, Email, Password, token, account.CredentialStamp!);
     }
 
     // RN-20

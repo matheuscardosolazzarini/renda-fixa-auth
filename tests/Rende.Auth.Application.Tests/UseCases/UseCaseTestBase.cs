@@ -29,7 +29,7 @@ public abstract class UseCaseTestBase
     protected UseCaseTestBase()
     {
         Accounts = new AccountServiceStub(Journal);
-        Sessions = new SessionRepositoryStub(Journal);
+        Sessions = new SessionRepositoryStub(Journal, Accounts);
         Tokens = new AccessTokenIssuerStub(Clock);
     }
 
@@ -55,6 +55,17 @@ public abstract class UseCaseTestBase
         new(Sessions, Accounts, Tokens, Clock, new LoggerStub<RefreshUseCase>(Logs));
 
     private protected LogoutUseCase Logout() => new(Sessions, Clock, new LoggerStub<LogoutUseCase>(Logs));
+
+    // Sem e-mail informado, nenhuma conta é de demonstração.
+    private protected ChangePasswordUseCase ChangePassword(string? demoEmail = null)
+    {
+        EmailAddress.TryCreate(demoEmail, out var demo);
+
+        return new(Sessions, Accounts, Rules, new DemoAccountOptions(demo), Tokens, Clock,
+            new LoggerStub<ChangePasswordUseCase>(Logs));
+    }
+
+    private protected LogoutAllUseCase LogoutAll() => new(Sessions, Clock, new LoggerStub<LogoutAllUseCase>(Logs));
 
     protected EnsureDemoUserUseCase EnsureDemoUser() =>
         new(Accounts, Rules, new LoggerStub<EnsureDemoUserUseCase>(Logs));
@@ -121,9 +132,15 @@ public abstract class UseCaseTestBase
     {
         public List<(Account Account, string Password)> All { get; } = [];
 
-        public Account Add(string email, string password)
+        // O que acontece enquanto a senha atual é conferida, fora de qualquer trava.
+        public Action? WhileCheckingThePassword { get; set; }
+
+        // Faz o papel da senha apagada entre a consulta da conta e a conferência.
+        public bool PasswordIsGoneAtTheCheck { get; set; }
+
+        public Account Add(string email, string password, bool hasPassword = true)
         {
-            var account = new Account(Guid.NewGuid(), email);
+            var account = new Account(Guid.NewGuid(), email, hasPassword, $"carimbo-{Guid.NewGuid():N}");
             All.Add((account, password));
 
             return account;
@@ -154,24 +171,80 @@ public abstract class UseCaseTestBase
             return Task.FromResult(All.Select(a => a.Account).SingleOrDefault(a => a.Id == id));
         }
 
+        public Task<PasswordCheck?> CheckPasswordAsync(Guid accountId, string password)
+        {
+            journal.Add("accounts.CheckPassword");
+
+            var entry = All.SingleOrDefault(a => a.Account.Id == accountId);
+            var check = entry.Account is { HasPassword: true } && !PasswordIsGoneAtTheCheck
+                ? new PasswordCheck(entry.Password == password, entry.Account.CredentialStamp)
+                : null;
+
+            // Depois da leitura: o que acontecer aqui não entra no carimbo devolvido.
+            WhileCheckingThePassword?.Invoke();
+
+            return Task.FromResult(check);
+        }
+
+        public PasswordHash HashPassword(string password)
+        {
+            journal.Add("accounts.HashPassword");
+
+            return new PasswordHash(HashOf(password));
+        }
+
+        public static string HashOf(string password) => $"hash de {password}";
+
+        public string? StampOf(Guid accountId) =>
+            All.Select(a => a.Account).SingleOrDefault(a => a.Id == accountId)?.CredentialStamp;
+
+        // Uma mudança de credencial feita por fora do pedido.
+        public void ChangeStamp(Guid accountId)
+        {
+            var index = All.FindIndex(a => a.Account.Id == accountId);
+            var (account, password) = All[index];
+
+            All[index] = (account with { CredentialStamp = $"carimbo-{Guid.NewGuid():N}" }, password);
+        }
+
         private Account? Find(EmailAddress email) =>
             All.Select(a => a.Account)
                 .SingleOrDefault(a => string.Equals(a.Email, email.Value, StringComparison.OrdinalIgnoreCase));
     }
 
-    private protected sealed class SessionRepositoryStub(List<string> journal) : ISessionRepository
+    private protected sealed class SessionRepositoryStub(List<string> journal, AccountServiceStub accounts)
+        : ISessionRepository
     {
         public List<Session> All { get; } = [];
+
+        // O que acontece enquanto a chamada espera a trava da conta, antes de a mudança rodar.
+        public Action? WhileWaitingForTheAccountLock { get; set; }
+
+        // A mudança roda e a gravação falha.
+        public bool FailsToSave { get; set; }
+
+        // A senha nova pedida pela última mudança gravada.
+        public PasswordHash? SavedPassword { get; private set; }
 
         // O que acontece enquanto a chamada espera a trava da linha, antes de a mudança rodar.
         public Action? WhileWaitingForTheLock { get; set; }
 
-        public Task AddAsync(Session session)
+        // Faz o papel da credencial que mudou entre a conferência e a gravação: nada é gravado.
+        public bool RefusesToOpen { get; set; }
+
+        public List<string?> ReceivedStamps { get; } = [];
+
+        public Task<bool> AddAsync(Session session, string? credentialStamp)
         {
             journal.Add("sessions.Add");
-            All.Add(session);
+            ReceivedStamps.Add(credentialStamp);
 
-            return Task.CompletedTask;
+            if (!RefusesToOpen)
+            {
+                All.Add(session);
+            }
+
+            return Task.FromResult(!RefusesToOpen);
         }
 
         public Task<TResult?> ChangeByTokenAsync<TResult>(byte[] tokenHash, Func<Session, TResult> change)
@@ -189,6 +262,44 @@ public abstract class UseCaseTestBase
             WhileWaitingForTheLock?.Invoke();
 
             return Task.FromResult<TResult?>(change(session));
+        }
+
+        public Task<AccountChange<TResult>?> ChangeWithAccountAsync<TResult>(
+            byte[] tokenHash, Func<Session, LockedAccount, TResult> change)
+            where TResult : class
+        {
+            journal.Add("sessions.ChangeWithAccount");
+
+            var session = All.SingleOrDefault(s => s.Tokens.Any(t => t.TokenHash.SequenceEqual(tokenHash)));
+
+            if (session is null)
+            {
+                return Task.FromResult<AccountChange<TResult>?>(null);
+            }
+
+            WhileWaitingForTheAccountLock?.Invoke();
+
+            var account = new LockedAccount(accounts.StampOf(session.UserId));
+            var result = change(session, account);
+
+            if (FailsToSave)
+            {
+                throw new InvalidOperationException("falha do teste ao gravar");
+            }
+
+            SavedPassword = account.NewPassword ?? SavedPassword;
+
+            var ended = 0;
+            if (account.OtherSessionsEndedAt is { } endedAt)
+            {
+                foreach (var other in All.Where(s => s.UserId == session.UserId && s != session && s.RevokedAt is null))
+                {
+                    ended += endedAt < other.ExpiresAt ? 1 : 0;
+                    other.Revoke(endedAt);
+                }
+            }
+
+            return Task.FromResult<AccountChange<TResult>?>(new AccountChange<TResult>(result, ended));
         }
     }
 

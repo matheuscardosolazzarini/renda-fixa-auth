@@ -10,6 +10,7 @@ public static class IpRateLimits
 {
     public const string LoginPolicy = "login";
     public const string RegisterPolicy = "register";
+    public const string PasswordChangePolicy = "password-change";
 
     // Marca o pedido que o limite total já contou. Ver Total.
     internal const string CountedInTotal = "rate-limit:counted-in-total";
@@ -27,13 +28,16 @@ public static class IpRateLimits
             var response = context.HttpContext.Response;
             if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
             {
-                response.Headers.RetryAfter =
-                    Math.Ceiling(retryAfter.TotalSeconds).ToString(CultureInfo.InvariantCulture);
+                WriteRetryAfter(response, retryAfter);
             }
 
             await response.WriteAsJsonAsync(
                 ApiResponse<object>.Error(StatusCodes.Status429TooManyRequests, message), cancellationToken);
         };
+
+    // Em segundos inteiros, para cima: para baixo, quem obedecesse voltaria cedo demais.
+    internal static void WriteRetryAfter(HttpResponse response, TimeSpan retryAfter) =>
+        response.Headers.RetryAfter = Math.Ceiling(retryAfter.TotalSeconds).ToString(CultureInfo.InvariantCulture);
 
     internal static RateLimitPartition<string> PerIp(HttpContext context, int permitsPerMinute) =>
         RateLimitPartition.GetFixedWindowLimiter(ClientKey(context), _ => new FixedWindowRateLimiterOptions

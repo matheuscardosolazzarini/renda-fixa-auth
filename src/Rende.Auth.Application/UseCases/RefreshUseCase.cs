@@ -20,14 +20,11 @@ public sealed class RefreshUseCase(
     TimeProvider timeProvider,
     ILogger<RefreshUseCase> logger) : IRefreshUseCase
 {
-    public const string EndedMessage = "Sua sessão terminou. Entre de novo.";
-    public const string JustExchangedMessage = "Sua sessão acabou de ser renovada em outra aba. Tente de novo.";
-
     public async Task<ApiResponse<AuthResult>> ExecuteAsync(string? refreshToken)
     {
         if (string.IsNullOrEmpty(refreshToken))
         {
-            return Ended();
+            return SessionRefusals.Ended<AuthResult>();
         }
 
         var presented = RefreshTokenSecret.HashOf(refreshToken);
@@ -44,35 +41,21 @@ public sealed class RefreshUseCase(
 
         if (change is null)
         {
-            return Ended();
+            return SessionRefusals.Ended<AuthResult>();
         }
 
-        if (change.Exchange == TokenExchange.JustExchanged)
-        {
-            return ApiResponse<AuthResult>.Conflict(JustExchangedMessage);
-        }
-
-        if (change.Exchange == TokenExchange.Reused)
-        {
-            logger.LogWarning(
-                "Token de renovação reapresentado depois da troca: a sessão da conta {UserId} foi revogada.",
-                change.UserId);
-        }
-
-        // Só a troca feita segue: qualquer outro resultado é sessão encerrada.
+        // Só a troca feita segue.
         if (change.Exchange != TokenExchange.Exchanged)
         {
-            return Ended();
+            return SessionRefusals.For<AuthResult>(change.Exchange, change.UserId, logger);
         }
 
         var account = await accounts.FindAsync(change.UserId);
 
         return account is null
-            ? Ended()
+            ? SessionRefusals.Ended<AuthResult>()
             : ApiResponse<AuthResult>.Ok(AuthResult.From(account, tokens.Issue(account.Id), next, change.ExpiresAt));
     }
-
-    private static ApiResponse<AuthResult> Ended() => ApiResponse<AuthResult>.Error(401, EndedMessage);
 
     private sealed record SessionExchange(TokenExchange Exchange, Guid UserId, DateTimeOffset ExpiresAt);
 }

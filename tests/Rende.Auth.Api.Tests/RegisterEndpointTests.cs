@@ -167,7 +167,8 @@ public sealed class RegisterEndpointTests(PostgreSqlFixture postgres) : ApiTestB
         var response = await SendAsync(HttpMethod.Post, $"/api/auth/{action}", content);
 
         // Assert
-        Assert.Equal(415, (int)response.StatusCode);
+        await AssertRefusalAsync(response, 415, "Não reconhecemos o formato dos dados enviados.");
+        Assert.Equal("no-store", Header(response, "Cache-Control"));
         Assert.Empty(SetCookies(response));
         Assert.Equal(1, await CountAccountsAsync());
         Assert.Empty(await ReadSessionsAsync());

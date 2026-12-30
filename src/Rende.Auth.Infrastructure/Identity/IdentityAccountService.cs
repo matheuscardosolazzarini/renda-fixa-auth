@@ -29,7 +29,7 @@ public sealed class IdentityAccountService(
 
             if (result.Succeeded)
             {
-                return new Account(user.Id, email.Value);
+                return new Account(user.Id, email.Value, HasPassword: true, user.SecurityStamp);
             }
 
             if (result.Errors.All(IsDuplicate))
@@ -50,6 +50,8 @@ public sealed class IdentityAccountService(
 
     public async Task<Account?> AuthenticateAsync(EmailAddress email, string password)
     {
+        // O hash e o SECURITY_STAMP saem desta mesma leitura: lido depois, o carimbo poderia ser o da senha nova, e a
+        // sessão abriria com a antiga (RN-23).
         var normalizedEmail = userManager.NormalizeEmail(email.Value);
         var user = await context.Users.AsNoTracking()
             .SingleOrDefaultAsync(u => u.NormalizedEmail == normalizedEmail);
@@ -67,7 +69,7 @@ public sealed class IdentityAccountService(
         {
             if (await ClearFailuresAsync(user.Id, now))
             {
-                return new Account(user.Id, user.Email!);
+                return new Account(user.Id, user.Email!, HasPassword: true, user.SecurityStamp);
             }
 
             logger.LogInformation("Login recusado: a conta {UserId} está bloqueada.", user.Id);
@@ -84,8 +86,28 @@ public sealed class IdentityAccountService(
     public Task<Account?> FindAsync(Guid id) =>
         context.Users.AsNoTracking()
             .Where(u => u.Id == id)
-            .Select(u => new Account(u.Id, u.Email!))
+            .Select(u => new Account(u.Id, u.Email!, u.PasswordHash != null, u.SecurityStamp))
             .SingleOrDefaultAsync();
+
+    public async Task<PasswordCheck?> CheckPasswordAsync(Guid accountId, string password)
+    {
+        // Como no login, o hash e o SECURITY_STAMP saem desta mesma leitura (RN-23).
+        var user = await context.Users.AsNoTracking().SingleOrDefaultAsync(u => u.Id == accountId);
+
+        if (user?.PasswordHash is null)
+        {
+            return null;
+        }
+
+        // Sem ClearFailuresAsync nem CountFailureAsync: o limite da troca é da sessão, e não da conta (RN-22).
+        var verification = passwordHasher.VerifyHashedPassword(user, user.PasswordHash, password);
+
+        return new PasswordCheck(verification != PasswordVerificationResult.Failed, user.SecurityStamp);
+    }
+
+    // O hasher do Identity não olha a conta recebida.
+    public PasswordHash HashPassword(string password) =>
+        new(passwordHasher.HashPassword(new AuthUser(), password));
 
     private static bool IsDuplicate(IdentityError error) =>
         error.Code is nameof(IdentityErrorDescriber.DuplicateEmail)

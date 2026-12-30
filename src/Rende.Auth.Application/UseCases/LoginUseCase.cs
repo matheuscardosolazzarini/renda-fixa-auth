@@ -40,8 +40,15 @@ public sealed class LoginUseCase(IAccountService accounts, SessionOpener session
             return ApiResponse<AuthResult>.Error(401, RefusedMessage);
         }
 
+        // A senha foi trocada durante a conferência (RN-23): por fora, é a mesma recusa.
+        if (await sessionOpener.OpenAsync(account, refreshToken) is not { } opened)
+        {
+            logger.LogInformation("Login recusado: a senha da conta {UserId} mudou durante a entrada.", account.Id);
+            return ApiResponse<AuthResult>.Error(401, RefusedMessage);
+        }
+
         logger.LogInformation("Login certo na conta {UserId}.", account.Id);
 
-        return ApiResponse<AuthResult>.Ok(await sessionOpener.OpenAsync(account, refreshToken));
+        return ApiResponse<AuthResult>.Ok(opened);
     }
 }

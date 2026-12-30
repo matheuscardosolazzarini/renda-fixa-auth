@@ -5,8 +5,6 @@ namespace Rende.Auth.Api.Tests;
 // RN-08 a RN-11 por HTTP.
 public sealed class SessionEndpointTests(PostgreSqlFixture postgres) : ApiTestBase(postgres)
 {
-    private const string JustExchangedMessage = "Sua sessão acabou de ser renovada em outra aba. Tente de novo.";
-
     [Fact]
     public async Task Sessao_sem_uso_renova_um_instante_antes_de_7_dias()
     {

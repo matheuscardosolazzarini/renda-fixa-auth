@@ -1,7 +1,8 @@
 # Execução
 
-Como subir o serviço de login, entrar com a conta de demonstração, rodar o smoke, derrubar a stack, rodar fora do
-Compose e configurar. Para as rotas e os erros, veja [API.md](API.md); para rodar os testes, [TESTES.md](TESTES.md).
+Como subir o serviço de login, entrar com a conta de demonstração, rodar o smoke, derrubar a stack, atualizar uma
+instalação, rodar fora do Compose e configurar. Para as rotas e os erros, veja [API.md](API.md); para rodar os testes,
+[TESTES.md](TESTES.md).
 
 Os comandos foram executados no PowerShell 5.1 e no Git Bash, a partir da raiz deste repositório. Um bloco sozinho serve
 aos dois. Onde a sintaxe muda, aparecem os dois.
@@ -13,6 +14,7 @@ aos dois. Onde a sintaxe muda, aparecem os dois.
 - [Entrar com a conta de demonstração](#entrar-com-a-conta-de-demonstração)
 - [Rodar o smoke](#rodar-o-smoke)
 - [Derrubar a stack](#derrubar-a-stack)
+- [Atualizar uma instalação da A1](#atualizar-uma-instalação-da-a1)
 - [Rodar com dotnet run, contra o banco do Compose](#rodar-com-dotnet-run-contra-o-banco-do-compose)
 - [Migração com dotnet ef](#migração-com-dotnet-ef)
 - [Configuração](#configuração)
@@ -38,8 +40,11 @@ docker compose up -d --build
 docker compose ps -a
 ```
 
-O arquivo `docker-compose.yml` tem `name: rende-auth`, então a stack se chama `rende-auth` e não se mistura com a
-`rende` nem com a `renda-fixa-api`. Rode sempre da raiz deste repositório.
+O arquivo `docker-compose.yml` tem `name: rende-auth`, então a stack se chama `rende-auth`, e os volumes dela são
+separados dos da `rende` e da `renda-fixa-api`. Rode sempre da raiz deste repositório.
+
+Os containers do `db` e do `migrator` têm nome fixo, `rende-auth-local-db` e `rende-auth-local-migrator`. Os nomes
+padrão coincidiriam com os da stack `rende`, e o `up` falharia com `Conflict` quando os dela existissem na máquina.
 
 Três serviços sobem, nesta ordem:
 
@@ -79,11 +84,19 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8081/api/auth/login -Conten
 A resposta tem o envelope de [API.md](API.md#envelope-de-resposta). O `accessToken` vem em `data`, e o cookie do token
 de renovação não aparece no corpo. Para ver o cookie no Git Bash, use `curl -i`.
 
+A senha da conta de demonstração não pode ser trocada: a [troca de senha](API.md#troca-de-senha) responde `403`.
+
 ## Rodar o smoke
 
 O smoke percorre o fluxo inteiro contra o serviço no ar: cadastro, login, renovação, token antigo com 409, saída,
-renovação depois da saída com 401, e a assinatura do token conferida com a chave do JWKS. Ele cria uma conta nova a cada
-execução, por isso exige o cadastro aberto, que o Compose local já tem.
+renovação depois da saída com 401, e a assinatura do token conferida com a chave do JWKS. Depois, a troca de senha
+(senha atual errada recusada, sessão nova, cookie anterior e outro aparelho sem renovar, senha antiga recusada e nova
+aceita) e a saída de todos os aparelhos. Ele cria uma conta nova a cada execução e só troca a senha dela, por isso exige
+o cadastro aberto, que o Compose local já tem.
+
+Por último, ele confere que a conta de demonstração é recusada na troca de senha, sem alterar essa conta. Num serviço
+que não aceita o login de demonstração, a linha sai com `--` no lugar de `ok`, com o aviso de que não foi conferida, e o
+smoke segue.
 
 ```bash
 node scripts/smoke.mjs
@@ -103,8 +116,8 @@ Quando tudo passa, a saída lista cada passo com `ok` e termina com `Smoke concl
 o passo, sem imprimir token, cookie nem senha. Se o serviço ainda não respondeu, o smoke espera até 60 segundos
 (`SMOKE_WAIT_SECONDS`).
 
-O smoke usa uma conta por execução, então cada rodada conta no limite de 5 cadastros por minuto. Espere um minuto entre
-execuções seguidas. Veja [API.md](API.md#limite-de-pedidos).
+Cada execução faz 1 cadastro, 5 logins e 3 trocas de senha, e passa com os limites padrão. Duas seguidas no mesmo
+minuto passam do limite de 5 trocas de senha: espere um minuto entre elas. Veja [API.md](API.md#limite-de-pedidos).
 
 ## Derrubar a stack
 
@@ -125,6 +138,30 @@ docker compose down -v
 O `-v` apaga os volumes desta stack: o banco com as contas e a chave de assinatura. Na próxima subida, o banco nasce
 vazio e a chave nova tem outro `kid`. Confira antes com `docker compose ps`: a lista mostra só os serviços de
 `rende-auth`. Não rode `down -v` nem `docker system prune` em `rende` e `renda-fixa-api`: essas stacks guardam dados.
+
+## Atualizar uma instalação da A1
+
+A A2 tem uma migração, `AddPasswordChangePause`, que só acrescenta duas colunas à tabela `SESSIONS`:
+`PASSWORD_FAILED_COUNT`, com padrão 0, e `PASSWORD_PAUSED_UNTIL`, que pode ficar vazia. Nenhuma linha é apagada nem
+revogada: as contas, a chave e as sessões abertas continuam, e ninguém é desconectado. A chave de configuração nova,
+`RateLimiting:PasswordChangesPerMinute`, tem padrão, então nada precisa mudar na configuração.
+
+No Compose, com o código novo na pasta, suba de novo sobre os mesmos volumes, sem `-v`:
+
+```bash
+docker compose up -d --build
+docker compose logs migrator
+```
+
+O `migrator` aplica a migração antes de o `auth` subir.
+
+Fora do Compose, aplique a migração, pela imagem `-migrator` da versão nova ou pelo [`dotnet
+ef`](#migração-com-dotnet-ef), **antes** de subir o serviço novo: sem as colunas, ele não lê as sessões.
+
+Se houver mais de uma instância, pare todas as da A1 antes de subir a A2. As duas versões não devem atender ao mesmo
+tempo, porque só a A2 confere, ao abrir uma sessão, se a senha mudou durante o login.
+
+A versão da A1 continua funcionando com as colunas no banco, então dá para voltar a imagem sem desfazer a migração.
 
 ## Rodar com dotnet run, contra o banco do Compose
 
@@ -225,6 +262,7 @@ chave está errada e não repete o valor (RN-18).
 | `DemoUser:Password` | nenhum | informada sem `DemoUser:Email`, ou fora da RN-02: curta, longa, comum ou igual ao e-mail |
 | `RateLimiting:LoginsPerMinute` | `10` | não é inteiro maior que zero |
 | `RateLimiting:RegistrationsPerMinute` | `5` | não é inteiro maior que zero |
+| `RateLimiting:PasswordChangesPerMinute` | `5` | não é inteiro maior que zero |
 | `RateLimiting:RequestsPerMinute` | `120` | não é inteiro maior que zero |
 | `ForwardedHeaders:KnownNetworks` | vazio: só o loopback | item que não é uma rede CIDR com o endereço da rede, ou valor único no lugar da lista |
 | `AllowedHosts` | `localhost;127.0.0.1;[::1];auth` | vazia ou ausente |
@@ -234,7 +272,8 @@ existe e o `appsettings.Development.json` é lido. O Compose local define `Devel
 não vai para a imagem.
 
 O `DemoUser` só é criado se as duas chaves estão presentes. A senha da conta de demonstração é gravada só no hash, e a
-conta criada não muda se a senha da configuração mudar depois (RN-16).
+conta criada não muda se a senha da configuração mudar depois (RN-16). Enquanto `DemoUser:Email` estiver configurado, a
+senha da conta com esse e-mail não pode ser trocada (RN-21).
 
 ## Chave de assinatura
 

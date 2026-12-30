@@ -521,7 +521,7 @@ Os da seção A1 do [ROADMAP](ROADMAP.md#a1-serviço-de-login).
 | Quem sabe o e-mail consegue manter uma conta bloqueada, errando a senha a cada 5 minutos | Prazo curto, e quem já está dentro continua. Uma saída melhor depende de recuperação por e-mail |
 | Sem teto de 100 erros seguidos, que o NIST pede | Desativar a senha exigiria recuperação de conta. Com 5 erros a cada 5 minutos são no máximo 1.440 tentativas por dia numa conta |
 | O comando de gravação só altera linha em conta existente, e a espera do disco pode dar uma diferença de poucos milissegundos no login. Com o cadastro fechado, é o único sinal de que a conta existe | O hash, de cerca de 200 ms, domina o tempo, e o limite de 10 logins por minuto por IP dificulta juntar medidas. Igualar também o disco exigiria gravar para contas que não existem |
-| Quem descobre que a senha vazou não consegue trocá-la nem encerrar as outras sessões | Troca de senha e "sair de todos" estão fora da fase |
+| Quem descobre que a senha vazou não consegue trocá-la nem encerrar as outras sessões | Resolvido pela [A2](SPEC-A2-EXECUCAO.md), com a troca de senha (RN-21) e a saída de todos (RN-24). Na A1, as duas estavam fora da fase |
 | Em domínio próprio, um subdomínio vizinho comprometido poderia plantar o cookie e pôr a pessoa na conta de outra | Só o prefixo `__Host-` impede, e ele exige `Path=/`, contra a decisão de limitar o cookie a `/api/auth`. Hoje o app só roda em `localhost` |
 | Resposta da renovação perdida na rede: repetir depois de 10 segundos encerra a sessão | É o preço de detectar token copiado. A pessoa entra de novo |
 | Navegador sem `Sec-Fetch-Site` não passa pela RN-13 | Todos os principais o enviam desde março de 2023, e o `SameSite=Strict` continua valendo |

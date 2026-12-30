@@ -3,7 +3,8 @@ using Rende.Auth.Application.Accounts;
 
 namespace Rende.Auth.Application.Passwords;
 
-// Regras da senha nova (RN-02), usadas no cadastro e no usuário de demonstração. O login não passa por aqui.
+// Regras da senha nova (RN-02), usadas no cadastro, na troca de senha e no usuário de demonstração. O login não passa
+// por aqui.
 public sealed class PasswordRules(CommonPasswords commonPasswords)
 {
     // Mínimo de 15 quando a senha é o único fator, e máximo de pelo menos 64 (NIST SP 800-63B-4).

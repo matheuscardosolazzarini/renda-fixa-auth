@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using System.Text;
 using Rende.Auth.Tests.Shared;
 
 namespace Rende.Auth.Api.Tests;
@@ -19,6 +20,9 @@ public sealed class RateLimitTests(PostgreSqlFixture postgres) : ApiTestBase(pos
 
     private const string RequestLimitMessage =
         "Foram muitos pedidos em pouco tempo. Espere um minuto e tente de novo.";
+
+    private const string PasswordChangeLimitMessage =
+        "Foram muitas tentativas de trocar a senha em pouco tempo. Espere um minuto e tente de novo.";
 
     private const string Jwks = "/.well-known/jwks.json";
 
@@ -90,6 +94,32 @@ public sealed class RateLimitTests(PostgreSqlFixture postgres) : ApiTestBase(pos
         // O 429 da renovação não apaga o cookie: a sessão continua.
         Assert.Empty(SetCookies(refresh));
         Assert.Empty(SetCookies(logout));
+    }
+
+    // Com os limites padrão: o pedido recusado pelo tipo de corpo gasta a vaga da rota como qualquer outro.
+    [Theory]
+    [InlineData("/api/auth/change-password", 5, PasswordChangeLimitMessage)]
+    [InlineData("/api/auth/login", 10, LoginLimitMessage)]
+    [InlineData("/api/auth/register", 5, RegistrationLimitMessage)]
+    public async Task Corpo_que_nao_e_json_conta_no_limite_da_rota(string path, int limit, string message)
+    {
+        // Arrange
+        var accepted = new List<int>();
+        for (var index = 0; index < limit; index++)
+        {
+            var contentType = index % 2 == 0 ? "text/plain" : "application/x-www-form-urlencoded";
+            var content = new StringContent("oi", Encoding.UTF8, contentType);
+            accepted.Add((int)(await SendAsync(HttpMethod.Post, path, content)).StatusCode);
+        }
+
+        // Act
+        var rejected = await SendAsync(HttpMethod.Post, path, new StringContent("oi", Encoding.UTF8, "text/plain"));
+
+        // Assert
+        Assert.All(accepted, status => Assert.Equal(415, status));
+        await AssertRateLimitedAsync(rejected, message);
+        AssertNoStore(rejected);
+        Assert.Empty(SetCookies(rejected));
     }
 
     [Theory]

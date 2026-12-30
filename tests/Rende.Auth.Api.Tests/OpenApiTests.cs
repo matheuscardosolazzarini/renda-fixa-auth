@@ -33,6 +33,8 @@ public sealed class OpenApiTests(PostgreSqlFixture postgres) : ApiTestBase(postg
             ["post /api/auth/login"] = ["200", "400", "401", "413", "415", "429"],
             ["post /api/auth/refresh"] = ["200", "401", "403", "409", "429"],
             ["post /api/auth/logout"] = ["204", "403", "429"],
+            ["post /api/auth/change-password"] = ["200", "400", "401", "403", "409", "413", "415", "429"],
+            ["post /api/auth/logout-all"] = ["204", "401", "403", "409", "429"],
             ["get /.well-known/jwks.json"] = ["200"],
         };
 
@@ -52,14 +54,32 @@ public sealed class OpenApiTests(PostgreSqlFixture postgres) : ApiTestBase(postg
         }
     }
 
+    [Theory]
+    [InlineData("/api/auth/register")]
+    [InlineData("/api/auth/login")]
+    [InlineData("/api/auth/change-password")]
+    public async Task O_corpo_do_pedido_e_anunciado_so_como_application_json(string path)
+    {
+        // Arrange
+        string[] expected = ["application/json"];
+
+        // Act
+        var document = await ReadDocumentAsync();
+
+        // Assert
+        var content = document.GetProperty("paths").GetProperty(path).GetProperty("post")
+            .GetProperty("requestBody").GetProperty("content");
+        Assert.Equal(expected, PropertyNames(content));
+    }
+
     [Fact]
     public async Task O_documento_nao_tem_o_token_de_renovacao_nem_o_cookie_como_campo()
     {
         // Arrange: a lista exata de todos os campos de corpo do serviço.
         string[] expected =
         [
-            "accessToken", "data", "email", "expiresAt", "fields", "id", "message", "password", "statusCode",
-            "success", "user",
+            "accessToken", "currentPassword", "data", "email", "expiresAt", "fields", "id", "message", "newPassword",
+            "password", "statusCode", "success", "user",
         ];
 
         // Act

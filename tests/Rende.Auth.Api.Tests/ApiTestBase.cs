@@ -18,9 +18,17 @@ public abstract class ApiTestBase : IDisposable
     protected const string Email = "Pessoa@Example.com";
     protected const string Password = "cavalo bateria grampo azul";
     protected const string WrongPassword = "outra senha bem comprida";
+    protected const string NewPassword = "tigela janela moeda verde";
     protected const string RegistrationKey = "Registration:Enabled";
+    protected const string PasswordChangeLimitKey = "RateLimiting:PasswordChangesPerMinute";
 
     protected const string EndedMessage = "Sua sessão terminou. Entre de novo.";
+    protected const string JustExchangedMessage = "Sua sessão acabou de ser renovada em outra aba. Tente de novo.";
+    protected const string WrongCurrentMessage =
+        "A senha atual está incorreta. Depois de várias tentativas seguidas, a troca fica pausada por alguns minutos.";
+    protected const string PausedMessage =
+        "A troca de senha está pausada, porque a senha atual foi informada errada várias vezes. "
+        + "Espere alguns minutos e tente de novo.";
     protected const string RefusedMessage =
         "E-mail ou senha incorretos. Depois de várias tentativas seguidas, a entrada fica bloqueada por alguns minutos.";
 
@@ -123,6 +131,15 @@ public abstract class ApiTestBase : IDisposable
     protected Task<HttpResponseMessage> LogoutAsync(string? token) =>
         SendAsync(HttpMethod.Post, "/api/auth/logout", token: token);
 
+    protected Task<HttpResponseMessage> ChangePasswordAsync(
+        string? token, string? currentPassword = Password, string? newPassword = NewPassword) =>
+        SendAsync(
+            HttpMethod.Post, "/api/auth/change-password", JsonContent.Create(new { currentPassword, newPassword }),
+            token);
+
+    protected Task<HttpResponseMessage> LogoutAllAsync(string? token) =>
+        SendAsync(HttpMethod.Post, "/api/auth/logout-all", token: token);
+
     // Cadastra e devolve o token de renovação que veio no cookie.
     protected async Task<string> OpenSessionAsync()
     {
@@ -147,6 +164,19 @@ public abstract class ApiTestBase : IDisposable
 
         return token;
     }
+
+    // Apagado com os mesmos atributos de quando foi criado (RN-12).
+    protected static void AssertCookieDeleted(HttpResponseMessage response)
+    {
+        var parts = Assert.Single(SetCookies(response)).Split("; ");
+        Assert.Equal($"{CookieName}=", parts[0]);
+        Assert.Equal(
+            ["expires=Thu, 01 Jan 1970 00:00:00 GMT", "httponly", "path=/api/auth", "samesite=strict", "secure"],
+            parts.Skip(1).Order(StringComparer.Ordinal));
+    }
+
+    protected static string Header(HttpResponseMessage response, string name) =>
+        Assert.Single(response.Headers.GetValues(name));
 
     protected static async Task<JsonElement> ReadJsonAsync(HttpResponseMessage response)
     {

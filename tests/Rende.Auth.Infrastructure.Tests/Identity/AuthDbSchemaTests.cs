@@ -40,6 +40,8 @@ public sealed class AuthDbSchemaTests(PostgreSqlFixture fixture) : DatabaseTestB
             "REFRESH_TOKENS.TOKEN_HASH bytea not null",
             "SESSIONS.ID uuid not null",
             "SESSIONS.LAST_USED_AT timestamp with time zone not null",
+            "SESSIONS.PASSWORD_FAILED_COUNT integer not null",
+            "SESSIONS.PASSWORD_PAUSED_UNTIL timestamp with time zone null",
             "SESSIONS.REVOKED_AT timestamp with time zone null",
             "SESSIONS.STARTED_AT timestamp with time zone not null",
             "SESSIONS.USER_ID uuid not null",

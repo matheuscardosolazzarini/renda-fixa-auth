@@ -49,6 +49,10 @@ public sealed class RegisterUseCase(
 
         logger.LogInformation("Conta {UserId} criada.", account.Id);
 
-        return ApiResponse<AuthResult>.Created(await sessionOpener.OpenAsync(account, refreshToken));
+        // Só acontece se alguém entrou e trocou a senha logo depois da criação (RN-23): o texto do e-mail já
+        // cadastrado é o que a pessoa deve fazer.
+        return await sessionOpener.OpenAsync(account, refreshToken) is { } opened
+            ? ApiResponse<AuthResult>.Created(opened)
+            : ApiResponse<AuthResult>.Conflict(EmailTakenMessage, fields: ["email"]);
     }
 }

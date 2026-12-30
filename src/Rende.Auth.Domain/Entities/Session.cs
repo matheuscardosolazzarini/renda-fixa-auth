@@ -13,6 +13,10 @@ public sealed class Session : BaseEntity
     public DateTimeOffset LastUsedAt { get; private set; }
     public DateTimeOffset? RevokedAt { get; private set; }
 
+    // Erros seguidos da senha atual nesta sessão, e não na conta (RN-22).
+    public int PasswordFailures { get; private set; }
+    public DateTimeOffset? PasswordPausedUntil { get; private set; }
+
     // O que vier primeiro: o prazo sem uso ou o teto desde o login (RN-08).
     public DateTimeOffset ExpiresAt
     {
@@ -48,11 +52,10 @@ public sealed class Session : BaseEntity
 
     public static Session Start(Guid userId, byte[] tokenHash, DateTimeOffset now) => new(userId, tokenHash, now);
 
-    public TokenExchange Exchange(byte[] presentedHash, byte[] newHash, DateTimeOffset now)
+    // null: o token apresentado vale. O reuso revoga a sessão já nesta conferência (RN-10).
+    public TokenExchange? FindRefusal(byte[] presentedHash, DateTimeOffset now)
     {
-        // Sessão sem o token apresentado é erro de quem a carregou, e não uma resposta possível.
-        var presented = _tokens.SingleOrDefault(token => token.TokenHash.AsSpan().SequenceEqual(presentedHash))
-            ?? throw new InvalidOperationException("A sessão não tem o token apresentado carregado.");
+        var presented = PresentedToken(presentedHash);
 
         // No instante exato do vencimento a sessão já não vale.
         if (RevokedAt is not null || now >= ExpiresAt)
@@ -74,6 +77,18 @@ public sealed class Session : BaseEntity
             return TokenExchange.Reused;
         }
 
+        return null;
+    }
+
+    public TokenExchange Exchange(byte[] presentedHash, byte[] newHash, DateTimeOffset now)
+    {
+        if (FindRefusal(presentedHash, now) is { } refusal)
+        {
+            return refusal;
+        }
+
+        var presented = PresentedToken(presentedHash);
+
         // O novo nasce antes de marcar o antigo: se o hash dele for recusado, a sessão não muda.
         var next = new RefreshToken(Id, newHash);
 
@@ -84,5 +99,42 @@ public sealed class Session : BaseEntity
         return TokenExchange.Exchanged;
     }
 
+    // No instante exato do fim da pausa, a troca já voltou.
+    public bool IsPasswordChangePaused(DateTimeOffset now) => now < PasswordPausedUntil;
+
+    public PasswordAttempt AttemptPassword(bool matches, DateTimeOffset now)
+    {
+        // Durante a pausa nada conta nem estende o prazo, nem com a senha certa.
+        if (IsPasswordChangePaused(now))
+        {
+            return PasswordAttempt.Paused;
+        }
+
+        if (matches)
+        {
+            PasswordFailures = 0;
+
+            return PasswordAttempt.Accepted;
+        }
+
+        PasswordFailures++;
+
+        if (PasswordFailures < SessionRules.MaxPasswordFailures)
+        {
+            return PasswordAttempt.Wrong;
+        }
+
+        // A contagem já recomeça aqui: quando a pausa acabar, são mais cinco.
+        PasswordFailures = 0;
+        PasswordPausedUntil = now + SessionRules.PasswordPause;
+
+        return PasswordAttempt.WrongAndPaused;
+    }
+
     public void Revoke(DateTimeOffset now) => RevokedAt ??= now;
+
+    // Sessão sem o token apresentado é erro de quem a carregou, e não uma resposta possível.
+    private RefreshToken PresentedToken(byte[] presentedHash) =>
+        _tokens.SingleOrDefault(token => token.TokenHash.AsSpan().SequenceEqual(presentedHash))
+        ?? throw new InvalidOperationException("A sessão não tem o token apresentado carregado.");
 }

@@ -7,13 +7,18 @@ namespace Rende.Auth.Application.Common;
 // Api ler o detalhe de qualquer ApiResponse<T>.
 public abstract class ApiResponse
 {
-    protected ApiResponse(string? logDetail)
+    protected ApiResponse(string? logDetail, TimeSpan? retryAfter)
     {
         LogDetail = logDetail;
+        RetryAfter = retryAfter;
     }
 
     [JsonIgnore]
     public string? LogDetail { get; }
+
+    // Vai no cabeçalho Retry-After, e não no corpo.
+    [JsonIgnore]
+    public TimeSpan? RetryAfter { get; }
 }
 
 public class ApiResponse<T> : ApiResponse
@@ -26,8 +31,8 @@ public class ApiResponse<T> : ApiResponse
 
     private ApiResponse(
         int statusCode, bool success, string? message, T? data,
-        string? logDetail = null, IReadOnlyList<string>? fields = null)
-        : base(logDetail)
+        string? logDetail = null, IReadOnlyList<string>? fields = null, TimeSpan? retryAfter = null)
+        : base(logDetail, retryAfter)
     {
         StatusCode = statusCode;
         Success = success;
@@ -63,9 +68,12 @@ public class ApiResponse<T> : ApiResponse
         int statusCode, string message, string? logDetail = null, IReadOnlyList<string>? fields = null) =>
         new(statusCode, false, message, default, logDetail, fields);
 
+    public static ApiResponse<T> TooManyRequests(string message, TimeSpan retryAfter) =>
+        new(429, false, message, default, retryAfter: retryAfter);
+
     public static ApiResponse<T> InternalError(string message) => Error(500, message);
 
     // Troca só os dados. É como o controller tira da resposta o que só pode ir no cookie.
     public ApiResponse<TResult> Map<TResult>(Func<T, TResult> map) =>
-        new(StatusCode, Success, Message, Data is null ? default : map(Data), LogDetail, Fields);
+        new(StatusCode, Success, Message, Data is null ? default : map(Data), LogDetail, Fields, RetryAfter);
 }

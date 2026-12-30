@@ -1,6 +1,6 @@
 # Especificação: serviço de login do Rende
 
-Atualizada em 24/12/2026.
+Atualizada em 30/12/2026.
 
 ## Problema
 
@@ -17,6 +17,7 @@ sem chamar este serviço a cada pedido e sem nunca ver uma senha.
 
 - Criar conta com e-mail e senha e já entrar.
 - Entrar, renovar a sessão e sair.
+- Trocar a senha, sabendo a atual, e sair de todos os aparelhos.
 - Emitir o token de acesso (JWT) e publicar a chave pública (JWKS).
 - Bloqueio temporário da conta e limite de pedidos por IP.
 - Usuário de demonstração, só no Compose local.
@@ -28,7 +29,7 @@ Do serviço, por enquanto. As pendências e o lugar de cada uma estão no [ROADM
 - Validar o token na `renda-fixa-api` e separar os dados por usuário: é trabalho no repositório da API.
 - Telas, rotas protegidas, proxy no Nginx e CSP completa: é trabalho no repositório do front.
 - Login com Google. O modelo já aceita conta sem senha e guarda a tabela de logins externos, mas nada a usa (RN-19).
-- Confirmação de e-mail, recuperação e troca de senha, exclusão de conta, papéis e segundo fator.
+- Confirmação de e-mail, recuperação de senha, lista das sessões abertas, exclusão de conta, papéis e segundo fator.
 - Filas e envio de e-mail.
 - Troca programada da chave de assinatura e limpeza das sessões vencidas.
 
@@ -42,7 +43,7 @@ Do serviço, por enquanto. As pendências e o lugar de cada uma estão no [ROADM
 | Token de acesso | JWT de vida curta que o front manda à `renda-fixa-api` |
 
 Uma conta pode ter várias sessões ao mesmo tempo, uma por navegador, sem limite de quantidade. Sair de uma não encerra
-as outras.
+as outras; trocar a senha (RN-21) e sair de todos (RN-24), sim.
 
 ## Regras de negócio
 
@@ -57,8 +58,8 @@ sem mudar maiúsculas. Uma senha só de espaços conta como não informada. O ba
 
 A senha nova é recusada se for igual ao próprio e-mail ou se estiver na lista de senhas comuns embutida no serviço. As
 duas comparações usam a senha inteira e não diferenciam maiúsculas: uma senha que apenas contém uma da lista é aceita.
-O tamanho e estas duas recusas valem ao criar a conta, no cadastro e no usuário de demonstração, e nunca no login
-(RN-04).
+O tamanho e estas duas recusas valem para toda senha nova: no cadastro, no usuário de demonstração e na troca de senha
+(RN-21). Nunca valem no login (RN-04) nem para a senha atual informada na troca.
 
 **RN-03. Cadastro.** Cria a conta e já abre uma sessão. E-mail já cadastrado responde 409. O cadastro é fechado por
 padrão, e fechado responde 403 sem dizer se o e-mail existe. O 403 vem antes de conferir o e-mail e a senha. Só
@@ -98,14 +99,14 @@ certo também encerra a sessão do cookie que veio no pedido; um que falha não 
 
 **RN-12. Cookie.** O token de renovação só sai no cookie, nunca no corpo. O cookie é `HttpOnly`, `Secure`,
 `SameSite=Strict`, com `Path=/api/auth`, sem `Domain`, e vence junto com a sessão. É apagado com os mesmos atributos.
-Toda resposta 401 da renovação o apaga.
+Toda resposta 401 da renovação, da troca de senha e da saída de todos o apaga.
 
-**RN-13. Pedido de outro site.** Renovação e saída recusam com 403 o pedido com `Sec-Fetch-Site` igual a `cross-site` ou
-`same-site`, sem tocar na sessão. Sem o cabeçalho, o pedido segue.
+**RN-13. Pedido de outro site.** Renovação, saída, troca de senha e saída de todos recusam com 403 o pedido com
+`Sec-Fetch-Site` igual a `cross-site` ou `same-site`, sem tocar na sessão. Sem o cabeçalho, o pedido segue.
 
-**RN-14. Limite de pedidos.** Por IP e por minuto: 10 logins, 5 cadastros e 120 pedidos no total, configuráveis. Acima
-do limite, 429 no envelope com `Retry-After`. `/health` não tem limite. O `X-Forwarded-For` só vale quando vem de um
-proxy configurado.
+**RN-14. Limite de pedidos.** Por IP e por minuto: 10 logins, 5 cadastros, 5 trocas de senha e 120 pedidos no total,
+configuráveis. Acima do limite, 429 no envelope com `Retry-After`. `/health` não tem limite. O `X-Forwarded-For` só vale
+quando vem de um proxy configurado.
 
 **RN-15. Respostas.** Toda resposta usa o envelope da `renda-fixa-api`: `statusCode`, `success`, `message`, `data` e
 `fields`. A `message` é um texto para uma pessoa comum. Exceções: `/health` (texto puro), o JWKS e o OpenAPI (formatos
@@ -118,8 +119,8 @@ recusada). Essas respostas não têm token nem dado de conta (decisão de 24/12/
 
 **RN-16. Usuário de demonstração.** Criado na partida só se `DemoUser:Email` e `DemoUser:Password` estiverem
 configurados, mesmo com o cadastro fechado. Os dois seguem a RN-01 e a RN-02. Se o e-mail já tem conta, nada muda, nem a
-senha. Só o `docker-compose.yml` os define, com valores públicos. Cada partida com ele configurado deixa um aviso no
-log.
+senha. Enquanto o e-mail estiver configurado, a senha dessa conta não pode ser trocada (RN-21). Só o
+`docker-compose.yml` os define, com valores públicos. Cada partida com ele configurado deixa um aviso no log.
 
 **RN-17. Chave de assinatura.** Lida do arquivo indicado em `SigningKey:Path`: PEM com chave privada EC P-256. Sem ela,
 o serviço não sobe. Com `SigningKey:GenerateIfMissing` igual a `true`, o arquivo ausente é gerado na primeira partida.
@@ -131,9 +132,52 @@ diz qual chave está errada e não repete o valor.
 **RN-19. Login externo (futuro).** Um login externo nunca é vinculado sozinho a uma conta que já existe por ter o mesmo
 e-mail. O vínculo só pode ser pedido por quem já entrou na conta.
 
-**RN-20. Registro.** O log tem conta criada, login certo e recusado (com o motivo), bloqueio, reuso de token e saída,
-com o id da conta quando ela existe. Nunca tem senha, token, cookie, chave, connection string nem e-mail: há quem digite
-a senha no campo do e-mail.
+**RN-20. Registro.** O log tem conta criada, login certo e recusado (com o motivo), bloqueio, reuso de token, saída,
+senha trocada, senha atual errada, pausa da troca de senha e saída de todos, com o id da conta quando ela existe. A
+troca de senha e a saída de todos dizem quantas sessões acabaram. Nunca tem senha, token, cookie, chave, connection
+string nem e-mail: há quem digite a senha no campo do e-mail.
+
+**RN-21. Troca de senha.** Quem prova a sessão é o cookie de renovação, como na renovação e na saída. O pedido leva a
+senha atual e a nova. Deu certo: a senha muda, todas as **outras** sessões da conta acabam, sem opção de mantê-las, e o
+token desta é trocado como numa renovação (RN-09), com o mesmo corpo e o cookie novo. Esta sessão continua a mesma: o
+teto de 30 dias dela não recomeça, e outra aba com o cookie anterior cai na RN-10.
+
+Um corpo que não dá para ler responde 400 antes de tudo. Depois, as recusas são conferidas nesta ordem, e nenhuma troca
+a senha, troca o token ou encerra outra sessão:
+
+1. Sem cookie, token desconhecido, sessão encerrada ou token já trocado: as respostas da renovação, com a RN-10 e a
+   RN-12.
+2. Conta de demonstração (o e-mail de `DemoUser:Email`, quando configurado): 403. A senha dela é pública e não há
+   recuperação: quem a trocasse trancaria os outros para fora.
+3. Conta sem senha: 403, sem criar senha.
+4. Troca pausada (RN-22): 429.
+5. Senha atual não informada: 400 com `fields` igual a `currentPassword`. Senha nova fora da RN-02 ou igual à atual: 400
+   com `newPassword`. Nenhuma das duas gasta tentativa. A comparação da nova com a atual usa só os dois valores do
+   pedido, então não revela qual é a senha da conta.
+6. Senha atual errada: 400 com `currentPassword`, nunca 401, que o front lê como sessão encerrada. Conta na RN-22.
+
+O trabalho feito é o mesmo para a senha atual certa e a errada: quando a resposta não diz qual era, o tempo também não
+diz.
+
+**RN-22. Limite de erros da senha atual.** Vale por sessão. O quinto erro seguido pausa a troca de senha naquela sessão
+por 5 minutos: o próprio quinto erro ainda responde 400, e dali em diante a resposta é 429 com `Retry-After`, mesmo com
+a senha certa. Tentativas durante a pausa não contam nem estendem o prazo. No instante em que os 5 minutos se completam,
+a troca volta, com a contagem em zero. Uma troca que dá certo também zera; uma renovação, não. Tentativas simultâneas
+são todas contadas. A pausa não encerra a sessão e não impede renovar nem sair.
+
+A contagem é separada da RN-05 nos dois sentidos: errar aqui não bloqueia o login, e o bloqueio do login não impede a
+troca nem é desfeito por ela.
+
+**RN-23. Troca de senha sem meio-termo.** A senha nova, a troca do token e o fim das outras sessões são gravados juntos,
+ou nada é gravado. Depois da troca, nenhuma sessão aberta com a senha antiga vale: nem a que estava renovando naquele
+momento, nem a de um login que conferiu a senha antiga e ainda não tinha aberto a sessão, que recebe a recusa comum da
+RN-04. Se a senha da conta mudar no meio do pedido e a sessão continuar valendo, a resposta é 409, sem gravar nada nem
+contar erro. Se a conexão com o banco cair depois de gravada a troca, a repetição reconhece o que ela mesma gravou e
+responde o sucesso: nunca "senha atual errada", nem outro erro contado.
+
+**RN-24. Sair de todos.** Encerra todas as sessões da conta, inclusive a deste aparelho, responde 204 e apaga o cookie.
+Ao contrário da saída (RN-11), exige uma sessão válida: nos outros casos responde como a renovação, e um token antigo
+não derruba as demais. Não pede a senha.
 
 ## Rotas
 
@@ -143,11 +187,14 @@ a senha no campo do e-mail.
 | `POST /api/auth/login` | 200, com corpo e cookie | 400, 401 |
 | `POST /api/auth/refresh` | 200, com corpo e cookie novo | 401, 403 outro site, 409 trocado há pouco |
 | `POST /api/auth/logout` | 204, apaga o cookie | 403 outro site |
+| `POST /api/auth/change-password` | 200, com corpo e cookie novo | 400, 401, 403 outro site, conta de demonstração ou sem senha, 409 trocado há pouco ou senha mudada no meio, 429 troca pausada |
+| `POST /api/auth/logout-all` | 204, apaga o cookie | 401, 403 outro site, 409 trocado há pouco |
 | `GET /.well-known/jwks.json` | 200 | |
 | `GET /health` | 200, `Healthy`, sem consultar o banco | |
 
-As quatro primeiras também respondem 429; `register` e `login`, que leem corpo, 413 e 415. Corpo de sucesso de
-`register`, `login` e `refresh`:
+As seis primeiras também respondem 429 pelo limite de pedidos; `register`, `login` e `change-password`, que leem corpo,
+413 e 415. O corpo de `change-password` é `{ "currentPassword": "...", "newPassword": "..." }`. Corpo de sucesso de
+`register`, `login`, `refresh` e `change-password`:
 
 ```json
 {

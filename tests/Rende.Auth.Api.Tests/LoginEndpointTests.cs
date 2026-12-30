@@ -1,7 +1,7 @@
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
+using Npgsql;
 using Rende.Auth.Infrastructure.Identity;
 using Rende.Auth.Tests.Shared;
 
@@ -33,9 +33,7 @@ public sealed class LoginEndpointTests(PostgreSqlFixture postgres) : ApiTestBase
     {
         // Arrange
         var calls = new HasherCalls();
-        ConfigureServices = services => services.AddScoped<IPasswordHasher<AuthUser>>(provider =>
-            new PasswordHasherStub(
-                new PasswordHasher<AuthUser>(provider.GetRequiredService<IOptions<PasswordHasherOptions>>()), calls));
+        ConfigureServices = services => PasswordHasherStub.Register(services, calls);
 
         // Act
         _ = Factory.Services;
@@ -127,6 +125,40 @@ public sealed class LoginEndpointTests(PostgreSqlFixture postgres) : ApiTestBase
         Assert.Equal(200, (int)renewed.StatusCode);
     }
 
+    // RN-23: a senha muda enquanto o hash deste login é conferido. Por fora, é a mesma recusa da RN-04.
+    [Fact]
+    public async Task Senha_mudada_no_meio_do_login_recebe_a_recusa_comum_e_a_sessao_do_cookie_continua()
+    {
+        // Arrange
+        var calls = new HasherCalls();
+        ConfigureServices = services => PasswordHasherStub.Register(services, calls);
+        var token = await OpenSessionAsync();
+        var ordinary = await SnapshotAsync(await LoginAsync(password: WrongPassword));
+        calls.DuringVerification = ChangeCredentialFromOutside;
+
+        // Act
+        var response = await SnapshotAsync(await LoginAsync(token: token));
+
+        // Assert
+        Assert.Equal(401, response.Status);
+        Assert.Equal(ordinary.Headers, response.Headers);
+        Assert.Equal(ordinary.Body, response.Body);
+        Assert.Null(Assert.Single(await ReadSessionsAsync()).RevokedAt);
+        Assert.DoesNotContain(Logs.Entries, entry => entry.Message.Contains("Login certo"));
+        Assert.Equal(200, (int)(await RefreshAsync(token)).StatusCode);
+    }
+
+    // Por outra conexão, de dentro do dublê do hasher.
+    private void ChangeCredentialFromOutside()
+    {
+        using var connection = new NpgsqlConnection(ConnectionString);
+        connection.Open();
+        using var command = new NpgsqlCommand(
+            """UPDATE "USERS" SET "PASSWORD_HASH" = 'hash-de-outra-senha', "SECURITY_STAMP" = 'carimbo-novo'""",
+            connection);
+        Assert.Equal(1, command.ExecuteNonQuery());
+    }
+
     private async Task CreateAccountWithoutPasswordAsync(string email)
     {
         await using var scope = Factory.Services.CreateAsyncScope();
@@ -145,30 +177,5 @@ public sealed class LoginEndpointTests(PostgreSqlFixture postgres) : ApiTestBase
             .ToArray();
 
         return ((int)response.StatusCode, headers, await response.Content.ReadAsByteArrayAsync(CancellationToken));
-    }
-
-    // Estado comum às instâncias do decorador, que é criado a cada escopo.
-    private sealed class HasherCalls
-    {
-        private int _hashed;
-
-        public int Hashed => _hashed;
-
-        public void CountHash() => Interlocked.Increment(ref _hashed);
-    }
-
-    // Exceção à regra de não dublar o Identity, autorizada na spec: conta as chamadas e delega ao hasher real.
-    private sealed class PasswordHasherStub(IPasswordHasher<AuthUser> real, HasherCalls calls)
-        : IPasswordHasher<AuthUser>
-    {
-        public string HashPassword(AuthUser user, string password)
-        {
-            calls.CountHash();
-            return real.HashPassword(user, password);
-        }
-
-        public PasswordVerificationResult VerifyHashedPassword(
-            AuthUser user, string hashedPassword, string providedPassword) =>
-            real.VerifyHashedPassword(user, hashedPassword, providedPassword);
     }
 }

@@ -5,25 +5,29 @@ investimentos em renda fixa. Guarda as contas, confere a senha e emite os tokens
 [renda-fixa-api](https://github.com/matheuscardosolazzarini/renda-fixa-api) valida só com a chave pública, sem chamar
 este serviço a cada pedido.
 
-**Situação:** a fase A1 está concluída, e a imagem está publicada em `ghcr.io/matheuscardosolazzarini/renda-fixa-auth`. A
-`renda-fixa-api` e o front ainda não usam este serviço: a integração é o próximo passo, descrito no
-[roadmap](docs/ROADMAP.md).
+**Situação:** a fase A1 (cadastro, login, renovação e saída) está concluída, com a imagem publicada em
+`ghcr.io/matheuscardosolazzarini/renda-fixa-auth`. A fase A2 (troca de senha e saída de todos os aparelhos) está
+implementada e [validada localmente](docs/VALIDACAO-A2.md); a imagem com ela sai quando a fase chegar à `main`. A
+`renda-fixa-api` e o front ainda não usam este serviço: a integração está descrita no [roadmap](docs/ROADMAP.md).
 
 ## O que faz
 
 - Cria conta com e-mail e senha, já com a sessão aberta, e permite entrar, renovar a sessão e sair.
+- Troca a senha de quem sabe a atual, encerrando as sessões dos outros aparelhos, e sai de todos os aparelhos de uma
+  vez.
 - Emite um token de acesso de 15 minutos, assinado com ES256. A API valida com a chave pública publicada em JWKS.
 - Mantém a sessão num cookie `HttpOnly`, trocado a cada uso. Um token de renovação reapresentado depois da troca derruba
   a sessão inteira.
 - Bloqueia a conta por 5 minutos depois de 5 senhas erradas seguidas, e limita os pedidos por IP.
 - Responde sempre no mesmo envelope da `renda-fixa-api`, com mensagens para quem usa o app, não para quem programa.
 
-Feito com .NET 10, ASP.NET Core Identity, EF Core e PostgreSQL 16. Fica de fora nesta fase: login com Google,
-confirmação de e-mail, troca de senha e segundo fator.
+Feito com .NET 10, ASP.NET Core Identity, EF Core e PostgreSQL 16. Fica de fora por enquanto: login com Google,
+confirmação de e-mail, recuperação de senha e segundo fator.
 
 ## Decisões de segurança
 
-Cada decisão tem a fonte na [spec da fase](docs/SPEC-A1-EXECUCAO.md#decisões-de-segurança).
+As decisões estão, com as fontes, nas specs da [A1](docs/SPEC-A1-EXECUCAO.md#decisões-de-segurança) e da
+[A2](docs/SPEC-A2-EXECUCAO.md#decisões-de-segurança).
 
 - **Senha de 15 a 128 caracteres, sem regra de composição.** O NIST SP 800-63B-4 fixa 15 para senha como único fator,
   sem exigir símbolo, número nem maiúscula.
@@ -41,7 +45,14 @@ Cada decisão tem a fonte na [spec da fase](docs/SPEC-A1-EXECUCAO.md#decisões-d
 - **Cookie `__Secure-`, `HttpOnly`, `SameSite=Strict`, com `Path=/api/auth`.** O prefixo impede o cookie sem `Secure`; o
   caminho restrito limita onde ele vai.
 - **Login e cadastro encerram a sessão do cookie recebido.** Quem copiou o cookie antigo não continua dentro.
-- **Renovação e saída recusam `Sec-Fetch-Site` de outro site.** É a proteção contra CSRF que o navegador informa.
+- **Renovação, saída, troca de senha e saída de todos recusam `Sec-Fetch-Site` de outro site.** É a proteção contra CSRF
+  que o navegador informa.
+- **Trocar a senha exige a sessão e a senha atual, e encerra as outras sessões.** Não há opção de mantê-las.
+- **Cinco erros da senha atual pausam a troca por 5 minutos, só naquela sessão.** É uma contagem separada do bloqueio do
+  login: quem está dentro troca a senha mesmo com o login bloqueado.
+- **Senha, token e fim das outras sessões gravados juntos, com a conta travada no banco.** Um login ou uma renovação em
+  andamento não deixa sobrar sessão da senha antiga.
+- **Sair de todos exige uma sessão válida.** Um token antigo copiado não derruba a pessoa dos outros aparelhos.
 - **Cadastro fechado por padrão e conta de demonstração só no Compose local.** Nada aberto por esquecimento.
 - **Chave de assinatura nunca gerada sem pedido explícito.** Só o Compose liga a geração, e um arquivo existente nunca é
   sobrescrito.
@@ -65,7 +76,8 @@ curl -s -X POST http://127.0.0.1:8081/api/auth/login \
   -d '{"email":"demo@example.com","password":"rende-demonstracao"}'
 ```
 
-Para rodar o fluxo inteiro, com cadastro, renovação, token antigo, saída e a assinatura conferida com o JWKS:
+Para rodar o fluxo inteiro, com cadastro, renovação, token antigo, saída, troca de senha, saída de todos os aparelhos e
+a assinatura conferida com o JWKS:
 
 ```bash
 node scripts/smoke.mjs
@@ -78,8 +90,8 @@ O guia completo, com `dotnet run`, migração, configuração, chave e proxy, es
 Quatro projetos em `src/`, com as dependências apontando para dentro:
 
 - **Domain:** sessão, token de renovação e as regras de validade, troca e revogação. Recebe a hora por parâmetro.
-- **Application:** casos de uso (cadastro, login, renovação, saída e usuário de demonstração), regras de e-mail e senha,
-  e as interfaces que a infraestrutura implementa.
+- **Application:** casos de uso (cadastro, login, renovação, saída, troca de senha, saída de todos e usuário de
+  demonstração), regras de e-mail e senha, e as interfaces que a infraestrutura implementa.
 - **Infrastructure:** EF Core, Identity, repositório de sessões, assinatura do token e leitura da chave.
 - **Api:** controllers, cookie, filtros, limites de pedidos, middleware de erro e a partida do serviço.
 
@@ -100,6 +112,7 @@ que cada projeto cobre e como rodar está em [docs/TESTES.md](docs/TESTES.md).
 - [Execução](docs/EXECUCAO.md): subir, configurar, criar a chave, rodar fora do Compose e remover a conta de
   demonstração.
 - [Testes](docs/TESTES.md): o que cada projeto cobre, como rodar e o que precisa de Docker.
-- [Especificação](docs/ESPECIFICACAO.md): regras de negócio (RN-01 a RN-20), rotas e o que fica de fora.
-- [Spec da fase A1](docs/SPEC-A1-EXECUCAO.md): decisões de segurança com a fonte de cada uma, passos e testes.
+- [Especificação](docs/ESPECIFICACAO.md): regras de negócio (RN-01 a RN-24), rotas e o que fica de fora.
+- Specs das fases [A1](docs/SPEC-A1-EXECUCAO.md) e [A2](docs/SPEC-A2-EXECUCAO.md): decisões de segurança, passos e
+  testes.
 - [Roadmap](docs/ROADMAP.md): fases, critérios de conclusão e pendências.

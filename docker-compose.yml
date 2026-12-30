@@ -4,6 +4,8 @@ name: rende-auth
 
 services:
   db:
+    # Nome fixo no db e no migrator: o padrão, rende-auth-db-1, coincide com o do serviço auth-db da stack rende.
+    container_name: rende-auth-local-db
     image: postgres:16.16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     environment:
       POSTGRES_DB: rende_auth
@@ -21,6 +23,7 @@ services:
       retries: 10
 
   migrator:
+    container_name: rende-auth-local-migrator
     build:
       context: .
       dockerfile: Dockerfile.migrator

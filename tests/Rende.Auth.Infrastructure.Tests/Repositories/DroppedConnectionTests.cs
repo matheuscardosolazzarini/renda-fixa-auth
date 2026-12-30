@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using Rende.Auth.Application.Accounts;
 using Rende.Auth.Application.Sessions;
 using Rende.Auth.Domain.Entities;
 using Rende.Auth.Domain.Enums;
@@ -148,7 +149,7 @@ public sealed class DroppedConnectionTests(PostgreSqlFixture fixture) : Database
     public async Task Tempo_esgotado_nao_e_repetido()
     {
         // Arrange
-        var commands = new CommandCounterStub();
+        var commands = new SessionLockCounterStub();
         var slow = new NpgsqlConnectionStringBuilder(ConnectionString) { CommandTimeout = 1 }.ConnectionString;
         var provider = BuildProvider(slow, commands);
         var token = await OpenSessionAsync(provider);
@@ -185,6 +186,193 @@ public sealed class DroppedConnectionTests(PostgreSqlFixture fixture) : Database
         Assert.Equal(1, connections.Attempts);
     }
 
+    // RN-23: a abertura que o banco confirmou e cuja resposta se perdeu não pode virar 500 nem abrir outra sessão.
+
+    [Fact]
+    public async Task Abertura_com_a_confirmacao_perdida_devolve_true_e_grava_uma_sessao_so()
+    {
+        // Arrange
+        var transactions = new TransactionDropStub();
+        var provider = BuildProvider(ConnectionString, transactions);
+        var userId = (await SaveUserAsync()).Id;
+        var token = RefreshTokenSecret.Generate();
+        transactions.LoseNextCommitReply = true;
+
+        // Act
+        var added = await AddAsync(provider, Session.Start(userId, token.Hash, Start));
+
+        // Assert
+        Assert.True(added);
+        Assert.Equal(2, transactions.Started);
+        Assert.Equal(token.Hash, Assert.Single(await ReadTokensAsync()).TokenHash);
+        Assert.Single(await QueryAsync("""SELECT "ID"::text FROM "SESSIONS" """));
+    }
+
+    [Fact]
+    public async Task Duas_quedas_seguidas_a_primeira_depois_do_commit_ainda_devolvem_true()
+    {
+        // Arrange: a segunda queda é na trava da conta, antes de a repetição perguntar pelo token.
+        var transactions = new TransactionDropStub();
+        var accountLock = new AccountLockDropStub();
+        var provider = BuildProvider(ConnectionString, transactions, accountLock);
+        var userId = (await SaveUserAsync()).Id;
+        var token = RefreshTokenSecret.Generate();
+        transactions.LoseNextCommitReply = true;
+        accountLock.DropOnAttempt = 2;
+
+        // Act
+        var added = await AddAsync(provider, Session.Start(userId, token.Hash, Start));
+
+        // Assert
+        Assert.True(added);
+        Assert.Equal(3, accountLock.Attempts);
+        Assert.Equal(token.Hash, Assert.Single(await ReadTokensAsync()).TokenHash);
+    }
+
+    [Fact]
+    public async Task Queda_antes_do_commit_da_abertura_repete_e_grava_uma_vez()
+    {
+        // Arrange
+        var transactions = new TransactionDropStub();
+        var provider = BuildProvider(ConnectionString, transactions);
+        var userId = (await SaveUserAsync()).Id;
+        var token = RefreshTokenSecret.Generate();
+        transactions.DropNextCommit = true;
+
+        // Act
+        var added = await AddAsync(provider, Session.Start(userId, token.Hash, Start));
+
+        // Assert
+        Assert.True(added);
+        Assert.Equal(2, transactions.Started);
+        Assert.Equal(token.Hash, Assert.Single(await ReadTokensAsync()).TokenHash);
+    }
+
+    // A credencial mudou depois de a sessão ter sido gravada: a abertura já tinha dado certo.
+    [Fact]
+    public async Task Repeticao_reconhece_a_sessao_gravada_antes_de_comparar_o_carimbo()
+    {
+        // Arrange
+        var transactions = new TransactionDropStub
+        {
+            AfterLostReply = () => ExecuteAsync("""UPDATE "USERS" SET "SECURITY_STAMP" = 'carimbo-novo'"""),
+        };
+        var provider = BuildProvider(ConnectionString, transactions);
+        var userId = (await SaveUserAsync()).Id;
+        transactions.LoseNextCommitReply = true;
+
+        // Act
+        var added = await AddAsync(provider, Session.Start(userId, RefreshTokenSecret.Generate().Hash, Start));
+
+        // Assert
+        Assert.True(added);
+        Assert.Single(await ReadTokensAsync());
+    }
+
+    // RN-23: a troca de senha que o banco confirmou e cuja resposta se perdeu responde o que ela fez.
+    [Theory]
+    [InlineData(false, 2)]
+    [InlineData(true, 3)] // a segunda queda é na trava da conta, antes de a repetição perguntar pelo token
+    public async Task Troca_de_senha_com_a_confirmacao_perdida_devolve_o_resultado_dela(bool dropsTwice, int attempts)
+    {
+        // Arrange
+        string? hashWhenDropped = null;
+        var transactions = new TransactionDropStub
+        {
+            AfterLostReply = async () => hashWhenDropped = await ReadPasswordHashAsync(),
+        };
+        var accountLock = new AccountLockDropStub();
+        var provider = BuildProvider(ConnectionString, transactions, accountLock);
+        var token = await OpenTwoSessionsAsync(provider);
+        var next = RefreshTokenSecret.Generate();
+        var replace = ReplacePassword(token, next);
+        var opened = accountLock.Attempts;
+        var calls = 0;
+        transactions.LoseNextCommitReply = true;
+        accountLock.DropOnAttempt = dropsTwice ? opened + 2 : 0;
+
+        // Act
+        var change = await ChangeAccountAsync(provider, token, (session, account) =>
+        {
+            calls++;
+            return replace(session, account);
+        });
+
+        // Assert
+        // A queda foi depois de confirmada a gravação: a senha nova já estava no banco.
+        Assert.Equal("hash-novo", hashWhenDropped);
+        Assert.Equal(attempts, accountLock.Attempts - opened);
+        Assert.Equal(1, calls);
+        Assert.Equal(new AccountChange<Outcome>(new Outcome(TokenExchange.Exchanged), 1), change);
+        Assert.Equal(Convert.ToHexStringLower(next.Hash), Assert.Single(await ReadValidTokenHashesAsync()));
+        // Um pedido novo com o cookie antigo encontra o token trocado, sem contar erro.
+        var again = await ChangeAccountAsync(provider, token, (session, _) =>
+            session.FindRefusal(token.Hash, Start) is { } refusal
+                ? new Outcome(refusal)
+                : throw new InvalidOperationException("O token antigo voltou a valer."));
+        Assert.Equal(TokenExchange.JustExchanged, again!.Result.Exchange);
+    }
+
+    [Fact]
+    public async Task Queda_antes_do_commit_da_troca_de_senha_repete_e_grava_uma_vez()
+    {
+        // Arrange
+        var transactions = new TransactionDropStub();
+        var provider = BuildProvider(ConnectionString, transactions);
+        var token = await OpenTwoSessionsAsync(provider);
+        var next = RefreshTokenSecret.Generate();
+        var replace = ReplacePassword(token, next);
+        var received = new List<LockedAccount>();
+        transactions.DropNextCommit = true;
+
+        // Act
+        var change = await ChangeAccountAsync(provider, token, (session, account) =>
+        {
+            received.Add(account);
+            return replace(session, account);
+        });
+
+        // Assert
+        Assert.Equal(2, received.Count);
+        Assert.NotSame(received[0], received[1]);
+        Assert.Equal(new AccountChange<Outcome>(new Outcome(TokenExchange.Exchanged), 1), change);
+        Assert.Equal("hash-novo", await ReadPasswordHashAsync());
+        Assert.Equal(3, (await ReadTokensAsync()).Count);
+        Assert.Equal(Convert.ToHexStringLower(next.Hash), Assert.Single(await ReadValidTokenHashesAsync()));
+    }
+
+    // Sem token novo, a repetição não reconhece a própria saída: responde como sessão encerrada, com o mesmo efeito.
+    [Fact]
+    public async Task Sair_de_todos_com_a_confirmacao_perdida_termina_com_todas_as_sessoes_encerradas()
+    {
+        // Arrange
+        var transactions = new TransactionDropStub();
+        var provider = BuildProvider(ConnectionString, transactions);
+        var token = await OpenTwoSessionsAsync(provider);
+        var calls = 0;
+        transactions.LoseNextCommitReply = true;
+
+        // Act
+        var change = await ChangeAccountAsync(provider, token, (session, account) =>
+        {
+            calls++;
+
+            if (session.FindRefusal(token.Hash, Start) is { } refusal)
+            {
+                return new Outcome(refusal);
+            }
+
+            session.Revoke(Start);
+            account.EndOtherSessions(Start);
+            return new Outcome(TokenExchange.Exchanged);
+        });
+
+        // Assert
+        Assert.Equal(2, calls);
+        Assert.Equal(new AccountChange<Outcome>(new Outcome(TokenExchange.SessionEnded), 0), change);
+        Assert.Empty(await ReadValidTokenHashesAsync());
+    }
+
     public override void Dispose()
     {
         foreach (var provider in _providers)
@@ -216,10 +404,12 @@ public sealed class DroppedConnectionTests(PostgreSqlFixture fixture) : Database
         return provider;
     }
 
-    private static async Task AddAsync(ServiceProvider provider, Session session)
+    private static async Task<bool> AddAsync(
+        ServiceProvider provider, Session session, string? credentialStamp = null)
     {
         await using var scope = provider.CreateAsyncScope();
-        await scope.ServiceProvider.GetRequiredService<ISessionRepository>().AddAsync(session);
+        return await scope.ServiceProvider.GetRequiredService<ISessionRepository>()
+            .AddAsync(session, credentialStamp);
     }
 
     private static async Task<Outcome?> ChangeAsync(
@@ -238,6 +428,49 @@ public sealed class DroppedConnectionTests(PostgreSqlFixture fixture) : Database
 
         return token;
     }
+
+    // Duas sessões da mesma conta; devolve o token da primeira.
+    private async Task<RefreshTokenSecret> OpenTwoSessionsAsync(ServiceProvider provider)
+    {
+        var userId = (await SaveUserAsync()).Id;
+        var token = RefreshTokenSecret.Generate();
+        await AddAsync(provider, Session.Start(userId, token.Hash, Start));
+        await AddAsync(provider, Session.Start(userId, RefreshTokenSecret.Generate().Hash, Start));
+
+        return token;
+    }
+
+    private static async Task<AccountChange<Outcome>?> ChangeAccountAsync(
+        ServiceProvider provider, RefreshTokenSecret token, Func<Session, LockedAccount, Outcome> change)
+    {
+        await using var scope = provider.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<ISessionRepository>()
+            .ChangeWithAccountAsync(token.Hash, change);
+    }
+
+    private static Func<Session, LockedAccount, Outcome> ReplacePassword(
+        RefreshTokenSecret token, RefreshTokenSecret next) =>
+        (session, account) =>
+        {
+            var exchange = session.Exchange(token.Hash, next.Hash, Start);
+            if (exchange == TokenExchange.Exchanged)
+            {
+                account.ReplacePassword(new PasswordHash("hash-novo"), Start);
+            }
+
+            return new Outcome(exchange);
+        };
+
+    private async Task<string> ReadPasswordHashAsync() =>
+        Assert.Single(await QueryAsync("""SELECT "PASSWORD_HASH" FROM "USERS" """));
+
+    // O que um cookie ainda usa: o token não trocado de uma sessão não encerrada.
+    private Task<List<string>> ReadValidTokenHashesAsync() => QueryAsync(
+        """
+        SELECT encode(t."TOKEN_HASH", 'hex') FROM "REFRESH_TOKENS" t
+        JOIN "SESSIONS" s ON s."ID" = t."SESSION_ID"
+        WHERE t."EXCHANGED_AT" IS NULL AND s."REVOKED_AT" IS NULL
+        """);
 
     // Sem pool: a queda encerra também as conexões que o próprio teste tinha guardado.
     private async Task<List<RefreshToken>> ReadTokensAsync()
@@ -268,7 +501,8 @@ public sealed class DroppedConnectionTests(PostgreSqlFixture fixture) : Database
 
     private sealed record Outcome(TokenExchange Exchange);
 
-    private sealed class CommandCounterStub : DbCommandInterceptor
+    // Só a trava da sessão: a abertura, que prepara o teste, trava a conta.
+    private sealed class SessionLockCounterStub : DbCommandInterceptor
     {
         public int SessionLocks { get; private set; }
 
@@ -276,9 +510,83 @@ public sealed class DroppedConnectionTests(PostgreSqlFixture fixture) : Database
             DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
             CancellationToken cancellationToken = default)
         {
-            if (command.CommandText.Contains("FOR UPDATE"))
+            if (command.CommandText.Contains("FROM \"SESSIONS\"") && command.CommandText.Contains("FOR UPDATE"))
             {
                 SessionLocks++;
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    // O erro de uma conexão que cai na hora, antes de o banco confirmar ou com a confirmação já feita.
+    private sealed class TransactionDropStub : DbTransactionInterceptor
+    {
+        public int Started { get; private set; }
+
+        public bool DropNextCommit { get; set; }
+
+        public bool LoseNextCommitReply { get; set; }
+
+        public Func<Task>? AfterLostReply { get; init; }
+
+        public override ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection, TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            Started++;
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<InterceptionResult> TransactionCommittingAsync(
+            DbTransaction transaction, TransactionEventData eventData, InterceptionResult result,
+            CancellationToken cancellationToken = default)
+        {
+            if (DropNextCommit)
+            {
+                DropNextCommit = false;
+                throw Dropped();
+            }
+
+            return ValueTask.FromResult(result);
+        }
+
+        public override async Task TransactionCommittedAsync(
+            DbTransaction transaction, TransactionEndEventData eventData,
+            CancellationToken cancellationToken = default)
+        {
+            if (!LoseNextCommitReply)
+            {
+                return;
+            }
+
+            LoseNextCommitReply = false;
+
+            if (AfterLostReply is not null)
+            {
+                await AfterLostReply();
+            }
+
+            throw Dropped();
+        }
+
+        public static NpgsqlException Dropped() => new("falha do teste", new EndOfStreamException());
+    }
+
+    private sealed class AccountLockDropStub : DbCommandInterceptor
+    {
+        public int Attempts { get; private set; }
+
+        public int DropOnAttempt { get; set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("FROM \"USERS\"") && command.CommandText.Contains("FOR UPDATE")
+                && ++Attempts == DropOnAttempt)
+            {
+                throw TransactionDropStub.Dropped();
             }
 
             return ValueTask.FromResult(result);

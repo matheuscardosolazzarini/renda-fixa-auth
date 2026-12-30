@@ -45,6 +45,16 @@ public sealed class KestrelTests(KestrelTests.TracedProcess api, KestrelTests.Ve
         await AssertRejectedAsync(request, $"um-acima-{action}", 413, TooLarge);
     }
 
+    [Fact]
+    public async Task Corpo_de_16385_bytes_na_troca_de_senha_da_413()
+    {
+        // Arrange
+        var request = Post("change-password", "um-acima-troca", "Content-Length: 16385\r\n", string.Empty);
+
+        // Act + Assert
+        await AssertRejectedAsync(request, "um-acima-troca", 413, TooLarge);
+    }
+
     [Theory]
     [InlineData("grande", "Content-Length: 31000000\r\n", "", 413, TooLarge)]
     // Em chunked o Kestrel conta também a marcação dos pedaços.

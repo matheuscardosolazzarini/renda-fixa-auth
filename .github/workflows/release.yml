@@ -3,7 +3,8 @@ name: Release
 on:
   push:
     branches: [main]
-    # Nada daqui entra nas imagens. O ci.yml continua rodando no push à main.
+    # Nada daqui entra nas imagens, e o CI já rodou no PR. O ci.yml não roda sozinho no push à main: quem o chama é o
+    # job `ci`, abaixo.
     paths-ignore:
       - "docs/**"
       - "*.md"

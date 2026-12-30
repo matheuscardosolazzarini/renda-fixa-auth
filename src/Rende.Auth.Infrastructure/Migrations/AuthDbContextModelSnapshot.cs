@@ -88,6 +88,14 @@ namespace Rende.Auth.Infrastructure.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("LAST_USED_AT");
 
+                    b.Property<int>("PasswordFailures")
+                        .HasColumnType("integer")
+                        .HasColumnName("PASSWORD_FAILED_COUNT");
+
+                    b.Property<DateTimeOffset?>("PasswordPausedUntil")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("PASSWORD_PAUSED_UNTIL");
+
                     b.Property<DateTimeOffset?>("RevokedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("REVOKED_AT");

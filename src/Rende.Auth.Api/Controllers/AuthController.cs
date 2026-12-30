@@ -16,11 +16,12 @@ public sealed class AuthController(
     ILoginUseCase loginUseCase,
     IRefreshUseCase refreshUseCase,
     ILogoutUseCase logoutUseCase,
+    IChangePasswordUseCase changePasswordUseCase,
+    ILogoutAllUseCase logoutAllUseCase,
     RefreshTokenCookie refreshTokenCookie) : ControllerBase
 {
     [HttpPost("register")]
     [EnableRateLimiting(IpRateLimits.RegisterPolicy)]
-    [Consumes("application/json")]
     [RequireJsonContentType]
     [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status400BadRequest)]
@@ -34,7 +35,6 @@ public sealed class AuthController(
 
     [HttpPost("login")]
     [EnableRateLimiting(IpRateLimits.LoginPolicy)]
-    [Consumes("application/json")]
     [RequireJsonContentType]
     [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status400BadRequest)]
@@ -55,12 +55,7 @@ public sealed class AuthController(
     public async Task<IActionResult> Refresh()
     {
         var response = await refreshUseCase.ExecuteAsync(refreshTokenCookie.Read(Request));
-
-        // Todo 401 da renovação apaga o cookie (RN-12). O 409 não mexe nele (RN-10).
-        if (response.StatusCode == StatusCodes.Status401Unauthorized)
-        {
-            refreshTokenCookie.Delete(Response);
-        }
+        DeleteCookieIfSessionEnded(response.StatusCode);
 
         return Respond(response);
     }
@@ -84,6 +79,56 @@ public sealed class AuthController(
         return StatusCode(response.StatusCode, response);
     }
 
+    [HttpPost("change-password")]
+    [EnableRateLimiting(IpRateLimits.PasswordChangePolicy)]
+    [RejectOtherSite]
+    [RequireJsonContentType]
+    [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status413PayloadTooLarge)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status415UnsupportedMediaType)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status429TooManyRequests)]
+    public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequest request)
+    {
+        var response = await changePasswordUseCase.ExecuteAsync(request, refreshTokenCookie.Read(Request));
+        DeleteCookieIfSessionEnded(response.StatusCode);
+
+        return Respond(response);
+    }
+
+    [HttpPost("logout-all")]
+    [RejectOtherSite]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status429TooManyRequests)]
+    public async Task<IActionResult> LogoutAll()
+    {
+        var response = await logoutAllUseCase.ExecuteAsync(refreshTokenCookie.Read(Request));
+        DeleteCookieIfSessionEnded(response.StatusCode);
+
+        if (response.StatusCode == StatusCodes.Status204NoContent)
+        {
+            refreshTokenCookie.Delete(Response);
+            return NoContent();
+        }
+
+        return StatusCode(response.StatusCode, response);
+    }
+
+    // Todo 401 da renovação, da troca de senha e da saída de todos apaga o cookie (RN-12). O 409 não mexe nele (RN-10).
+    private void DeleteCookieIfSessionEnded(int statusCode)
+    {
+        if (statusCode == StatusCodes.Status401Unauthorized)
+        {
+            refreshTokenCookie.Delete(Response);
+        }
+    }
+
     // O token de renovação sai no cookie, e o corpo leva só a parte pública (RN-12).
     private ObjectResult Respond(ApiResponse<AuthResult> result)
     {
@@ -93,6 +138,11 @@ public sealed class AuthController(
         }
 
         var response = result.Map(data => data.Body);
+
+        if (response.RetryAfter is { } retryAfter)
+        {
+            IpRateLimits.WriteRetryAfter(Response, retryAfter);
+        }
 
         return StatusCode(response.StatusCode, response);
     }

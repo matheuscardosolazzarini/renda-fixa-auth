@@ -1,6 +1,6 @@
 # Roadmap do renda-fixa-auth
 
-Atualizado em 24/12/2026.
+Atualizado em 30/12/2026.
 
 ## Como usar
 
@@ -14,9 +14,10 @@ Atualizado em 24/12/2026.
 | Fase | O que entrega | Situação |
 |---|---|---|
 | A1 | Cadastro, login, renovação, saída e chave pública | concluída em 24/12/2026 (PR #1) e publicada no GHCR. Evidência na [validação](VALIDACAO-A1.md) |
-| A2 | Login com Google | depois das telas do front |
+| A2 | Trocar a senha e sair de todos os aparelhos | validada na máquina em 30/12/2026; faltam o CI, o PR e a imagem. Entrou no lugar do login com Google em 30/12/2026 |
+| A3 | Login com Google | depois das telas do front |
 
-Entre a A1 e a A2 há trabalho nos outros dois repositórios, descrito em
+Entre a A1 e a A3 há trabalho nos outros dois repositórios, descrito em
 [Pendências nos repositórios vizinhos](#pendências-nos-repositórios-vizinhos).
 
 ## A1: serviço de login
@@ -84,7 +85,41 @@ isso atinge a Api e os testes, que dependem da Infrastructure.
 - As correções de segurança do NuGet não esperam o cooldown. As das imagens base não têm esse caminho: uma base com
   vulnerabilidade conhecida é atualizada à mão.
 
-## A2: login com Google
+## A2: trocar a senha e sair de todos os aparelhos
+
+Decisão do Matheus, 30/12/2026: esta fase passa à frente do login com Google, que vira a A3. Regras: RN-21 a RN-24 da
+[ESPECIFICACAO](ESPECIFICACAO.md#regras-de-negócio).
+
+### Critérios de conclusão
+
+Evidência na [validação](VALIDACAO-A2.md). Os dois itens abertos dependem do GitHub Actions: o primeiro, do CI do PR,
+onde roda o teste da permissão `0600`; o do CI duplicado, do merge.
+
+- [x] Trocar a senha mantém este aparelho e encerra os outros; a senha antiga não entra mais, e a nova entra
+- [x] Com o login da conta bloqueado, quem já está dentro consegue trocar a senha; e errar a senha atual não bloqueia o
+  login
+- [x] Sair de todos encerra todas as sessões, inclusive esta
+- [x] Cada recusa da RN-21 à RN-24 tem o status, os `fields` e o efeito descritos, com os dois lados de cada limite
+- [x] Os testes de concorrência passam 20 vezes seguidas, sem 500
+- [x] A migração roda num banco com contas e sessões da A1, e elas continuam valendo
+- [x] Senhas, tokens e cookies não aparecem no log do fluxo completo
+- [x] O smoke cobre as duas rotas, e `API.md`, `EXECUCAO.md` e `TESTES.md` estão atualizados
+- [ ] `dotnet build` sem warning, `dotnet test` verde, Domain e Application acima de 80% de cobertura
+- [x] As pendências do front estão registradas em [renda-fixa-web, depois da A2](#renda-fixa-web-depois-da-a2)
+
+### Último passo, separado do resto
+
+- [ ] O CI não roda duas vezes na `main`: o `ci.yml` perde o gatilho `push: main`, porque o `release.yml` já o chama, e
+  o comentário do `paths-ignore` no `release.yml` é corrigido. O nome do check "Build e testes" não muda, porque a
+  proteção da `main` depende dele
+
+### Riscos baixos do QA da A2, decididos em 30/12/2026
+
+| Risco | Decisão |
+|---|---|
+| [K1](QA-A2.md#k1-achado-de-segurança): severidade baixa | Aceito. Não dá acesso à conta e passa sozinho em cerca de um minuto. Será revisto antes de publicar o serviço de forma permanente |
+
+## A3: login com Google
 
 Só depois das telas de login no front. O modelo da A1 já aceita conta sem senha e tem a tabela de logins externos. A
 regra que vale desde já é a RN-19: **nunca vincular contas automaticamente por terem o mesmo e-mail**. Sem ela, quem
@@ -121,12 +156,24 @@ A API continua no .NET 8, por decisão do Matheus (24/12/2026). Não muda nada n
   a sessão
 - [ ] CSP completa: um script injetado na página conseguiria usar a sessão mesmo sem ler o cookie
 
+### renda-fixa-web, depois da A2
+
+- [ ] Botões no menu Conta (trocar a senha e sair de todos os aparelhos) e a tela de troca, sob a mesma trava entre abas
+  de entrar e renovar
+- [ ] Campos com `autocomplete` igual a `current-password` e `new-password`, colar permitido e botão de mostrar a senha
+- [ ] `/.well-known/change-password` redirecionando para a tela de troca, para os gerenciadores de senha
+- [ ] Texto dizendo que os outros aparelhos podem levar até 15 minutos para cair
+- [ ] Avisar as outras abas depois da troca e da saída de todos
+- [ ] Atualizar o SHA do serviço de login nos dois Compose
+
 ## Sem fase definida
 
-- Confirmação de e-mail, recuperação e troca de senha: dependem de envio de e-mail e, com ele, de filas. Trocar ou
-  recuperar a senha deve encerrar todas as sessões da conta
+- Confirmação de e-mail e recuperação de senha: dependem de envio de e-mail e, com ele, de filas. Recuperar a senha deve
+  encerrar todas as sessões da conta. Trocar a senha sabendo a atual não depende de e-mail, e é a A2
 - Exclusão de conta, papéis e segundo fator
-- Sair de todos os aparelhos e ver as sessões abertas
+- Ver as sessões abertas ([ASVS 5.0,
+  7.5.2](https://github.com/OWASP/ASVS/blob/v5.0.0/5.0/en/0x16-V7-Session-Management.md), nível 2): exige guardar dados
+  do aparelho
 - Troca da chave de assinatura sem derrubar tokens válidos: o JWKS já é uma lista, mas a A1 publica uma chave só
 - Limpeza das sessões e dos tokens vencidos, que na A1 ficam no banco
 

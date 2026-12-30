@@ -319,6 +319,7 @@ public sealed class StartupRefusals : IAsyncLifetime
             ("RateLimiting:LoginsPerMinute", 10),
             ("RateLimiting:RegistrationsPerMinute", 5),
             ("RateLimiting:RequestsPerMinute", 120),
+            ("RateLimiting:PasswordChangesPerMinute", 5),
         ];
         (string Name, string Value)[] values =
         [

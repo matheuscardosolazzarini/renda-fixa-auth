@@ -12,6 +12,8 @@ public static class InvalidModelStateResponse
     [
         ("email", "o e-mail"),
         ("password", "a senha"),
+        ("currentPassword", "a senha atual"),
+        ("newPassword", "a senha nova"),
     ];
 
     public static IActionResult Create(ActionContext context)

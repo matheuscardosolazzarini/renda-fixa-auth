@@ -8,4 +8,8 @@ public static class SessionRules
 
     // RN-10: até aqui, reapresentar um token já trocado são duas abas renovando juntas, e não cópia.
     public static readonly TimeSpan ReuseGracePeriod = TimeSpan.FromSeconds(10);
+
+    // RN-22: os números da RN-05, contados na sessão.
+    public const int MaxPasswordFailures = 5;
+    public static readonly TimeSpan PasswordPause = TimeSpan.FromMinutes(5);
 }

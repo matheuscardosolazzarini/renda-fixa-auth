@@ -176,7 +176,7 @@ public sealed class RegisterUseCaseTests : UseCaseTestBase
     // RN-11
 
     [Fact]
-    public async Task Cadastro_certo_revoga_a_sessao_do_cookie_antes_de_criar_a_nova()
+    public async Task Cadastro_certo_cria_a_sessao_nova_antes_de_revogar_a_do_cookie()
     {
         // Arrange
         var (previous, token) = SeedSession(Guid.NewGuid());
@@ -185,7 +185,7 @@ public sealed class RegisterUseCaseTests : UseCaseTestBase
         await Register().ExecuteAsync(new RegisterRequest(Email, Password), token);
 
         // Assert
-        Assert.Equal(["accounts.Create", "sessions.Change", "sessions.Add"], Journal);
+        Assert.Equal(["accounts.Create", "sessions.Add", "sessions.Change"], Journal);
         Assert.Equal(Start, previous.RevokedAt);
         Assert.Null(Assert.Single(Sessions.All, s => s != previous).RevokedAt);
     }
@@ -202,6 +202,28 @@ public sealed class RegisterUseCaseTests : UseCaseTestBase
 
         // Assert
         Assert.NotNull(previous.RevokedAt);
+    }
+
+    // RN-23: alguém entrou e trocou a senha entre a criação da conta e a da sessão.
+
+    [Fact]
+    public async Task Abertura_recusada_responde_409_de_e_mail_ja_cadastrado_sem_encerrar_a_sessao_do_cookie()
+    {
+        // Arrange
+        var (session, token) = SeedSession(Guid.NewGuid());
+        Sessions.RefusesToOpen = true;
+
+        // Act
+        var response = await Register().ExecuteAsync(new RegisterRequest(Email, Password), token);
+
+        // Assert
+        AssertError(response, 409, "Já existe uma conta com este e-mail. Entre com a sua senha.", "email");
+        Assert.Null(session.RevokedAt);
+        Assert.Equal(["accounts.Create", "sessions.Add"], Journal);
+        var account = Assert.Single(Accounts.All).Account;
+        Assert.Equal([account.CredentialStamp], Sessions.ReceivedStamps);
+        // A conta foi mesmo criada.
+        Assert.Equal($"Conta {account.Id} criada.", Assert.Single(Logs).Message);
     }
 
     // RN-20

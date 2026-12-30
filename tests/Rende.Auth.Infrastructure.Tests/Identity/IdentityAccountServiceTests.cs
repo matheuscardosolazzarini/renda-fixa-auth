@@ -54,6 +54,54 @@ public sealed class IdentityAccountServiceTests : DatabaseTestBase
         Assert.Equal(account, await FindAsync(account.Id));
     }
 
+    // RN-23: o carimbo da conta acompanha o resultado, para a abertura da sessão conferir.
+
+    [Fact]
+    public async Task Conta_volta_com_o_carimbo_gravado_e_dizendo_que_tem_senha()
+    {
+        // Arrange
+        var created = await CreateAsync(Email, Password);
+
+        // Act
+        var authenticated = await AuthenticateAsync(Email, Password);
+        var found = await FindAsync(created!.Id);
+
+        // Assert
+        var stamp = (await NewContext().Users.SingleAsync(CancellationToken)).SecurityStamp;
+        Assert.NotNull(stamp);
+        Assert.All(
+            new[] { created, authenticated, found },
+            account => Assert.Equal((true, stamp), (account!.HasPassword, account.CredentialStamp)));
+    }
+
+    [Fact]
+    public async Task Conta_sem_senha_e_encontrada_como_sem_senha()
+    {
+        // Arrange
+        var user = await SaveUserAsync(Email);
+
+        // Act
+        var account = await FindAsync(user.Id);
+
+        // Assert
+        Assert.False(account!.HasPassword);
+    }
+
+    // Lido depois da conferência, o carimbo seria o da senha nova, e a sessão abriria com a antiga.
+    [Fact]
+    public async Task Carimbo_trocado_durante_a_conferencia_nao_entra_na_conta_devolvida()
+    {
+        // Arrange
+        var created = await CreateAsync(Email, Password);
+        _hasher.AfterVerify = () => ExecuteNow("""UPDATE "USERS" SET "SECURITY_STAMP" = 'carimbo-novo'""");
+
+        // Act
+        var account = await AuthenticateAsync(Email, Password);
+
+        // Assert
+        Assert.Equal(created!.CredentialStamp, account!.CredentialStamp);
+    }
+
     [Fact]
     public async Task Id_sem_conta_nao_e_encontrado()
     {
@@ -507,6 +555,101 @@ public sealed class IdentityAccountServiceTests : DatabaseTestBase
         Assert.Null(await AuthenticateAsync(Email, Password));
     }
 
+    // RN-21 e RN-23: conferir a senha atual e calcular o hash da nova
+
+    [Theory]
+    [InlineData(Password, true)]
+    [InlineData(WrongPassword, false)]
+    public async Task A_conferencia_diz_se_a_senha_confere_e_traz_o_carimbo_da_conta(string password, bool matches)
+    {
+        // Arrange
+        var account = await CreateAsync(Email, Password);
+
+        // Act
+        var check = await CheckPasswordAsync(account!.Id, password);
+
+        // Assert
+        Assert.Equal((matches, account.CredentialStamp), (check!.Matches, check.CredentialStamp));
+    }
+
+    [Theory]
+    [InlineData(false)] // conta sem senha
+    [InlineData(true)] // conta que não existe
+    public async Task A_conferencia_sem_conta_ou_sem_senha_devolve_null(bool unknown)
+    {
+        // Arrange
+        var id = unknown ? Guid.NewGuid() : (await SaveUserAsync()).Id;
+
+        // Act
+        var check = await CheckPasswordAsync(id, Password);
+
+        // Assert
+        Assert.Null(check);
+    }
+
+    // Lido depois da conferência, o carimbo poderia ser o da senha nova, e a troca passaria por cima dela.
+    [Fact]
+    public async Task A_conferencia_le_o_hash_e_o_carimbo_de_uma_vez_e_nao_grava_nada()
+    {
+        // Arrange
+        var account = await CreateAsync(Email, Password);
+        _hasher.AfterVerify = () => ExecuteNow("""UPDATE "USERS" SET "SECURITY_STAMP" = 'carimbo-novo'""");
+        _commands.Reset();
+
+        // Act
+        var check = await CheckPasswordAsync(account!.Id, Password);
+
+        // Assert
+        Assert.Equal(account.CredentialStamp, check!.CredentialStamp);
+        Assert.Equal(["SELECT"], _commands.Verbs);
+    }
+
+    // RN-22: o limite da troca é da sessão; a conta não conta nada, nem deixa de conferir por estar bloqueada.
+    [Theory]
+    [InlineData(4)]
+    [InlineData(5)] // com o login já bloqueado
+    public async Task A_conferencia_nao_conta_erro_nem_para_no_bloqueio_do_login(int loginFailures)
+    {
+        // Arrange
+        var account = await CreateAsync(Email, Password);
+        await FailAsync(loginFailures);
+        var before = await ReadLockoutAsync(account!.Id);
+
+        // Act
+        for (var attempt = 0; attempt < 6; attempt++)
+        {
+            await CheckPasswordAsync(account.Id, WrongPassword);
+        }
+
+        var check = await CheckPasswordAsync(account.Id, Password);
+
+        // Assert
+        Assert.True(check!.Matches);
+        Assert.Equal(before, await ReadLockoutAsync(account.Id));
+    }
+
+    [Fact]
+    public async Task O_hash_novo_tem_220000_iteracoes_e_sai_sem_tocar_no_banco()
+    {
+        // Arrange
+        await using var scope = _provider.CreateAsyncScope();
+        var accounts = scope.ServiceProvider.GetRequiredService<IAccountService>();
+        var hasher = scope.ServiceProvider.GetRequiredService<IPasswordHasher<AuthUser>>();
+        _commands.Reset();
+        var hashedBefore = _hasher.Hashed;
+
+        // Act
+        var hash = accounts.HashPassword(Password);
+
+        // Assert
+        Assert.Equal(1, _hasher.Hashed - hashedBefore);
+        Assert.Equal((uint)Iterations, ReadHashFormat(hash.Value).Iterations);
+        Assert.Equal(
+            PasswordVerificationResult.Success,
+            hasher.VerifyHashedPassword(new AuthUser(), hash.Value, Password));
+        Assert.Empty(_commands.Verbs);
+    }
+
     // RN-20
 
     [Theory]
@@ -671,6 +814,13 @@ public sealed class IdentityAccountServiceTests : DatabaseTestBase
     {
         await using var scope = _provider.CreateAsyncScope();
         return await scope.ServiceProvider.GetRequiredService<IAccountService>().FindAsync(id);
+    }
+
+    private async Task<PasswordCheck?> CheckPasswordAsync(Guid accountId, string password)
+    {
+        await using var scope = _provider.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<IAccountService>()
+            .CheckPasswordAsync(accountId, password);
     }
 
     private async Task FailAsync(int times)

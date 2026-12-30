@@ -138,4 +138,55 @@ public class ApiResponseTests
         Assert.Equal(["email"], mapped.Fields);
         Assert.Null(mapped.Data);
     }
+
+    // D-22: o tempo que falta vai no cabeçalho Retry-After, e não no corpo.
+
+    [Fact]
+    public void O_429_leva_o_tempo_que_falta_sem_mudar_o_json()
+    {
+        // Arrange
+        var retryAfter = TimeSpan.FromMinutes(5);
+
+        // Act
+        var response = ApiResponse<string>.TooManyRequests("Espere um pouco.", retryAfter);
+
+        // Assert
+        Assert.Equal((429, false), (response.StatusCode, response.Success));
+        Assert.Equal(retryAfter, response.RetryAfter);
+        Assert.Equal(
+            """{"statusCode":429,"success":false,"message":"Espere um pouco.","data":null,"fields":[]}""",
+            JsonSerializer.Serialize(response, Web));
+    }
+
+    [Fact]
+    public void Map_conserva_o_tempo_que_falta()
+    {
+        // Arrange
+        var response = ApiResponse<string>.TooManyRequests("Espere um pouco.", TimeSpan.FromSeconds(30));
+
+        // Act
+        var mapped = response.Map(value => value.Length);
+
+        // Assert
+        Assert.Equal(TimeSpan.FromSeconds(30), mapped.RetryAfter);
+    }
+
+    [Fact]
+    public void As_outras_respostas_nao_tem_tempo_de_espera()
+    {
+        // Arrange
+        const string message = "Algo deu errado.";
+
+        // Act
+        ApiResponse<string>[] responses =
+        [
+            ApiResponse<string>.Ok(message),
+            ApiResponse<string>.BadRequest(message),
+            ApiResponse<string>.Conflict(message),
+            ApiResponse<string>.Error(429, message)
+        ];
+
+        // Assert
+        Assert.All(responses, response => Assert.Null(response.RetryAfter));
+    }
 }

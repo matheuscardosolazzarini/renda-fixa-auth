@@ -15,7 +15,7 @@ internal static class DemoUserStartup
         {
             await using var scope = app.Services.CreateAsyncScope();
             var response = await scope.ServiceProvider.GetRequiredService<IEnsureDemoUserUseCase>()
-                .ExecuteAsync(demoUser.Email, demoUser.Password);
+                .ExecuteAsync(demoUser.Email.Value, demoUser.Password);
 
             if (response.Success)
             {

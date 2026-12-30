@@ -31,6 +31,8 @@ internal sealed class StartupSettings
 
     public required int RegistrationsPerMinute { get; init; }
 
+    public required int PasswordChangesPerMinute { get; init; }
+
     public required int RequestsPerMinute { get; init; }
 
     public required IReadOnlyList<IPNetwork> KnownNetworks { get; init; }
@@ -50,6 +52,7 @@ internal sealed class StartupSettings
             RegistrationEnabled = ReadFlag(configuration, "Registration:Enabled"),
             LoginsPerMinute = ReadPositiveInt(configuration, "RateLimiting:LoginsPerMinute", 10),
             RegistrationsPerMinute = ReadPositiveInt(configuration, "RateLimiting:RegistrationsPerMinute", 5),
+            PasswordChangesPerMinute = ReadPositiveInt(configuration, "RateLimiting:PasswordChangesPerMinute", 5),
             RequestsPerMinute = ReadPositiveInt(configuration, "RateLimiting:RequestsPerMinute", 120),
             KnownNetworks = ReadKnownNetworks(configuration),
             AllowedHosts = ReadAllowedHosts(configuration),
@@ -223,14 +226,14 @@ internal sealed class StartupSettings
 
         return passwordRules.FindProblem(password, address) is { } problem
             ? throw new InvalidConfigurationException($"DemoUser:Password não pode ser usada. {problem}")
-            : new DemoUserSettings(email, password);
+            : new DemoUserSettings(address, password);
     }
 }
 
 // É classe, e não record, porque o ToString gerado imprimiria a senha.
-internal sealed class DemoUserSettings(string email, string password)
+internal sealed class DemoUserSettings(EmailAddress email, string password)
 {
-    public string Email { get; } = email;
+    public EmailAddress Email { get; } = email;
 
     public string Password { get; } = password;
 }

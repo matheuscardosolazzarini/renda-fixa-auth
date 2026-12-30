@@ -24,6 +24,8 @@ public class SessionConfiguration : IEntityTypeConfiguration<Session>
         builder.Property(s => s.StartedAt).HasColumnName("STARTED_AT");
         builder.Property(s => s.LastUsedAt).HasColumnName("LAST_USED_AT");
         builder.Property(s => s.RevokedAt).HasColumnName("REVOKED_AT");
+        builder.Property(s => s.PasswordFailures).HasColumnName("PASSWORD_FAILED_COUNT");
+        builder.Property(s => s.PasswordPausedUntil).HasColumnName("PASSWORD_PAUSED_UNTIL");
 
         // O domínio não conhece a conta do Identity: a sessão guarda apenas o UserId.
         builder.HasOne<AuthUser>()

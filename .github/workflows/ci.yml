@@ -1,8 +1,6 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
   # O release.yml reaproveita estes mesmos passos como condição para publicar a imagem.
